@@ -502,6 +502,7 @@
     $("#compat-url").value = settings.compat_base_url || "";
     $("#decider").value = settings.decider === "local" ? "local" : "openai:gpt-6-luna";
     $("#max-turns").value = settings.max_turns;
+    $("#autostart").checked = !!settings.autostart;
     $("#hotkey").value = settings.hotkey;
     $("#lang").value = settings.lang || "auto";
     $("#ff-path").value = settings.freefall_path || "";
@@ -593,6 +594,7 @@
       } catch (e) {
         toast(String(e), true);
         try { settings = await invoke("get_settings"); } catch (_) {}
+        $("#autostart").checked = !!settings.autostart;
       }
     }, quiet ? 0 : 250);
   }
@@ -658,6 +660,7 @@
   $("#decider").addEventListener("change", (e) => { settings.decider = e.target.value; saveSettings(); });
   $("#max-turns").addEventListener("change", (e) => { settings.max_turns = Number(e.target.value) || 8; saveSettings(); });
   $("#hotkey").addEventListener("change", (e) => { settings.hotkey = e.target.value.trim(); saveSettings(); });
+  $("#autostart").addEventListener("change", (e) => { settings.autostart = e.target.checked; saveSettings(); });
   $("#lang").addEventListener("change", (e) => {
     settings.lang = e.target.value;
     FF.setLang(settings.lang);

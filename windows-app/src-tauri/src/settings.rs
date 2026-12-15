@@ -31,6 +31,8 @@ pub struct Settings {
     pub lang: String,
     /// Keep the panel open when it loses focus.
     pub pinned: bool,
+    /// Open in the tray when Windows starts. Off until the user turns it on in Settings.
+    pub autostart: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +48,7 @@ impl Default for Settings {
             hotkey: DEFAULT_HOTKEY.into(),
             lang: "auto".into(),
             pinned: false,
+            autostart: false,
         }
     }
 }
@@ -103,6 +106,9 @@ pub fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, Str
     }
     if s.hotkey != old.hotkey {
         crate::ui::set_hotkey(&app, &old.hotkey, &s.hotkey)?;
+    }
+    if s.autostart != old.autostart {
+        crate::autostart::apply(s.autostart)?;
     }
     store(&app, &s)?;
     Ok(s)

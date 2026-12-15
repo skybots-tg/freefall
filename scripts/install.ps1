@@ -5,9 +5,9 @@
 #
 # Needs Windows 10 or 11 and Python 3.11+ (python.org or `winget install Python.Python.3.13`).
 # Installs pinned dependencies only, into .venv inside this folder. Nothing is
-# installed system-wide and no key is asked for here. There is no Windows app:
-# Freefall runs from the terminal (`freefall run`), as an MCP server
-# (`freefall mcp`) or as a brain (`freefall serve`).
+# installed system-wide and no key is asked for here. Freefall then runs from the
+# terminal (`freefall run`), as an MCP server (`freefall mcp`), as a brain
+# (`freefall serve`) or behind the tray app in windows-app\ (see the README).
 param([switch]$NoVoice)
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot

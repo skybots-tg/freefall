@@ -81,7 +81,8 @@ impl Brain {
     }
 }
 
-/// Where freefall.exe is: settings, FREEFALL_BIN, a `.venv` above the app, PATH.
+/// Where freefall.exe is: settings, FREEFALL_BIN, a `.venv` above the app, the `.venv`
+/// of the checkout the app was built from, PATH.
 pub fn locate(s: &settings::Settings) -> Result<PathBuf, String> {
     if !s.freefall_path.is_empty() {
         let p = PathBuf::from(&s.freefall_path);
@@ -96,6 +97,13 @@ pub fn locate(s: &settings::Settings) -> Result<PathBuf, String> {
             if c.is_file() {
                 return Ok(c);
             }
+        }
+    }
+    // The checkout this app was built from: an installed copy still finds that .venv.
+    if let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) {
+        let c = root.join(".venv").join("Scripts").join("freefall.exe");
+        if c.is_file() {
+            return Ok(c);
         }
     }
     if let Some(paths) = env::var_os("PATH") {

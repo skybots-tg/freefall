@@ -78,14 +78,15 @@ Tests: `python -m pytest`. A live test types into a small Tk window with the rea
 
 `windows-app/` is a small tray app built with Tauri 2 (Rust and WebView2: a 3.5 MB exe, a 1.3 MB installer). It starts the same `freefall` brain with `--events`, lists every step as it happens and draws a droplet that flies to each click on screen.
 
-- Open it from the tray icon or with Ctrl+Alt+F, type a task, press Enter.
+- Starting it opens the panel; starting it again while it runs opens the same panel. Later, the tray icon or Ctrl+Alt+F. Type a task, press Enter.
+- Start with Windows is a switch in Settings, off until you turn it on; it then waits in the tray.
 - Dry run by default: the model plans and nothing is pressed. Live asks once, then hides the panel while the agent works; Esc twice stops it.
 - Risky steps stop for an answer in the panel; no answer in 60 seconds means no.
 - API keys live in Windows Credential Manager (`Freefall/<ENV>`) and the panel shows only their last 4 characters. Keys already set in the environment work too.
 - The panel and the overlay are excluded from screen capture, so the model never sees them. The overlay lets clicks through and never takes focus; it exists only while a task runs.
 - History, tokens and an estimated cost per task, a model picker and Russian or English.
 
-Build it (Rust, Node 18+, and WebView2, which Windows 11 ships with):
+Build it (Rust, Node 18+, and WebView2, which Windows 11 ships with), after `scripts\install.ps1` has set up `.venv`:
 
 ```powershell
 cd windows-app
@@ -93,7 +94,9 @@ npm install
 npx tauri build      # installer: src-tauri\target\release\bundle\nsis\Freefall_<version>_x64-setup.exe
 ```
 
-The app looks for `freefall.exe` at the path set in Settings, in `FREEFALL_BIN`, in a `.venv` next to or above the app, then on PATH. `freefall-desktop.exe --task "..."` opens the panel and dry-runs the task. `FREEFALL_SHOW_IN_CAPTURE=1` makes the windows visible to screenshots for demos (the model then sees them too).
+Run the installer: it puts Freefall in the Start menu for your user only, no admin rights needed. The installed app finds the `freefall` brain in the `.venv` of the folder it was built from, so there is nothing to set up.
+
+The app looks for `freefall.exe` at the path set in Settings, in `FREEFALL_BIN`, in a `.venv` next to or above the app, in the `.venv` of the checkout it was built from, then on PATH. `freefall-desktop.exe --task "..."` opens the panel and dry-runs the task; `--autostart` starts it in the tray without the panel. `FREEFALL_SHOW_IN_CAPTURE=1` makes the windows visible to screenshots for demos (the model then sees them too).
 
 `freefall run --events` is the protocol between the two: JSON lines on stdout (`ready`, `turn`, `cmd`, `action` with screen points, `say`, `confirm_request`, `turn_done`, `result` with tokens and cost), the human log on stderr, and `{"type":"stop"}` or `{"type":"confirm","id":N,"ok":true}` on stdin. Closing stdin stops the run.
 
