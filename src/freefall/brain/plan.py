@@ -222,6 +222,20 @@ class Planner:
     async def _snapshot(self) -> ScreenElements | None:
         return await self.screen.snapshot()
 
+    async def _titles(self) -> ScreenElements | None:
+        """Window titles alone, where the reader can give them fast."""
+        fn = getattr(self.screen, "titles", None)
+        return await fn() if fn else None
+
+    def _window_came(self, screen: ScreenElements | None, target: str) -> bool:
+        """A window named `target` is up, or a new one whose title starts like it."""
+        if screen is None:
+            return False
+        t = norm(target)
+        if any(t in norm(title) for title in screen.windows):
+            return True
+        return any(_same_stem(w, target) for w in screen.windows if w not in self._known)
+
     # -------------------------------------------------------------- dispatch
     def _timing(self, plan_no: int, raw: str, frame: Frame, request_t: float) -> ActionTiming:
         self._index += 1
@@ -295,14 +309,15 @@ class Planner:
         other: dict[str, float] = {}
         state: dict = {}
         while True:
+            quick = await self._titles()  # most waits are for a window: no need to read every app
+            if self._window_came(quick, target):
+                self._known = set(quick.windows)
+                return True, ""
             screen = await self._snapshot()
-            if shows(screen, target):
+            if shows(screen, target) or self._window_came(screen, target):
                 self._known = set(screen.windows)
                 return True, ""
             new = [w for w in (screen.windows if screen else []) if w not in self._known]
-            if any(_same_stem(w, target) for w in new):
-                self._known = set(screen.windows)
-                return True, ""
             now = loop.time()
             for w in new:
                 other.setdefault(w, now)

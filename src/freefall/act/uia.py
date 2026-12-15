@@ -5,9 +5,11 @@ screenshot, so a plan can say `click "Отправить"` instead of pixels, an
 then finds those elements again without the model: by name, in tens of
 milliseconds, while it waits for a dialog to open or checks the result.
 
-Privacy: only windows that are visible on the captured display are read,
-and only elements on screen, so the list names nothing the screenshot does
-not already show.
+Privacy: the list names nothing the screenshot does not show. Windows are
+taken in Windows' own z-order, and left out when they are minimized, cloaked
+(another virtual desktop, a suspended app), click-through, kept out of screen
+capture (Freefall's own panel and overlay) or on another display; an element
+is listed only where it is on screen and not under a window above its own.
 
 `WindowsScreen` needs comtypes (a Windows-only dependency). Without it, or
 on another system, `make_screen()` returns None and the planner is not used.
@@ -88,14 +90,110 @@ _ROLES = {
     50006: "image", 50007: "listitem", 50008: "list", 50009: "menu", 50010: "menubar", 50011: "menuitem",
     50012: "progressbar", 50013: "radiobutton", 50014: "scrollbar", 50015: "slider", 50016: "spinner",
     50017: "statusbar", 50018: "tab", 50019: "tabitem", 50020: "text", 50021: "toolbar", 50022: "tooltip",
-    50023: "tree", 50024: "treeitem", 50025: "custom", 50026: "group", 50027: "dataitem", 50028: "datagrid",
+    50023: "tree", 50024: "treeitem", 50025: "custom", 50026: "group", 50027: "thumb", 50028: "datagrid",
     50029: "dataitem", 50030: "document", 50031: "splitbutton", 50032: "window", 50033: "pane",
     50034: "header", 50035: "headeritem", 50036: "table", 50037: "titlebar", 50038: "separator",
     50040: "appbar",
 }
 # Containers say little on their own; they are listed only when they carry a name worth reading.
-_SKIP_ROLES = {"scrollbar", "separator", "titlebar", "tooltip", "image"}
-_TREE_CHILDREN, _TREE_DESCENDANTS = 2, 4
+_SKIP_ROLES = {"scrollbar", "thumb", "separator", "titlebar", "menubar", "tooltip", "image"}
+_TREE_DESCENDANTS = 4
+
+
+@dataclass
+class TopWindow:
+    hwnd: int
+    title: str
+    rect: tuple[float, float, float, float]
+
+
+def _inside(x: float, y: float, rect) -> bool:
+    return rect[0] <= x < rect[2] and rect[1] <= y < rect[3]
+
+
+def _covered(x: float, y: float, above: list[TopWindow]) -> bool:
+    return any(_inside(x, y, w.rect) for w in above)
+
+
+def _probes(rect) -> list[tuple[float, float]]:
+    """The center and four points near the corners: a window shows if any of them does."""
+    left, top, right, bottom = rect
+    dx, dy = (right - left) * 0.1, (bottom - top) * 0.1
+    return [((left + right) / 2, (top + bottom) / 2), (left + dx, top + dy), (right - dx, top + dy),
+            (left + dx, bottom - dy), (right - dx, bottom - dy)]
+
+
+def visible_windows(stack: list[TopWindow]) -> list[tuple[TopWindow, list[TopWindow]]]:
+    """Windows (topmost first) that are not wholly under the ones above them,
+    each with the windows above it."""
+    out = []
+    for i, w in enumerate(stack):
+        above = stack[:i]
+        if any(not _covered(x, y, above) for x, y in _probes(w.rect)):
+            out.append((w, above))
+    return out
+
+
+_WS_EX_TRANSPARENT = 0x20
+_DWMWA_CLOAKED = 14
+
+
+def window_stack() -> list[TopWindow]:
+    """Titled top-level windows that are on screen, topmost first."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    dwm = ctypes.windll.dwmapi
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    user32.GetWindowDisplayAffinity.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+
+    hwnds: list[int] = []
+    proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(
+        lambda h, _: hwnds.append(h) or True)
+    user32.EnumWindows(proc, 0)  # z-order, topmost first
+
+    stack = []
+    for h in hwnds:
+        if not user32.IsWindowVisible(h) or user32.IsIconic(h):
+            continue
+        if user32.GetWindowLongPtrW(h, -20) & _WS_EX_TRANSPARENT:  # click-through
+            continue
+        cloaked = ctypes.c_int(0)
+        if dwm.DwmGetWindowAttribute(h, _DWMWA_CLOAKED, ctypes.byref(cloaked), 4) == 0 and cloaked.value:
+            continue
+        affinity = wintypes.DWORD(0)
+        if user32.GetWindowDisplayAffinity(h, ctypes.byref(affinity)) and affinity.value:
+            continue  # kept out of screen capture: the screenshot does not show it
+        n = user32.GetWindowTextLengthW(h)
+        if n <= 0:
+            continue
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(h, buf, n + 1)
+        title = buf.value.strip()
+        r = wintypes.RECT()
+        if not title or not user32.GetWindowRect(h, ctypes.byref(r)):
+            continue
+        if r.right - r.left < 2 or r.bottom - r.top < 2:
+            continue
+        stack.append(TopWindow(int(h), title, (float(r.left), float(r.top), float(r.right), float(r.bottom))))
+    return stack
+
+
+def preload() -> None:
+    """Import comtypes and its UI Automation wrapper ahead of the first read
+    (about 0.3 s the first time)."""
+    import comtypes.client
+
+    comtypes.client.GetModule("UIAutomationCore.dll")
+    from comtypes.gen import UIAutomationClient  # noqa: F401
 
 
 class WindowsScreen:
@@ -123,7 +221,11 @@ class WindowsScreen:
         cache = self._uia.CreateCacheRequest()
         for prop in (_NAME, _CONTROL_TYPE, _RECT, _ENABLED, _OFFSCREEN, _VALUE):
             cache.AddProperty(prop)
+        cache.AutomationElementMode = 0  # properties only, no live references back into the app
         self._cache = cache
+        # Ask the app only for what is on screen: a long list's hidden rows never cross over.
+        self._condition = self._uia.CreateAndCondition(
+            self._uia.ControlViewCondition, self._uia.CreatePropertyCondition(_OFFSCREEN, False))
 
     def _on_display(self, rect) -> bool:
         if rect[2] - rect[0] < 2 or rect[3] - rect[1] < 2:
@@ -134,57 +236,76 @@ class WindowsScreen:
         cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
         return d.x <= cx < d.x + d.width_pt and d.y <= cy < d.y + d.height_pt
 
+    def _windows(self) -> list[TopWindow]:
+        return [w for w in window_stack() if self._on_display(w.rect)]
+
     def _read(self) -> ScreenElements:
+        import ctypes
+
         t0 = time.perf_counter()
         if self._uia is None:
             self._start()
         uia, cache = self._uia, self._cache
-        view = uia.ControlViewCondition
-        tops = uia.GetRootElement().FindAllBuildCache(_TREE_CHILDREN, view, cache)
-        windows = []
-        for i in range(tops.Length):
-            w = tops.GetElement(i)
-            r = w.CachedBoundingRectangle
-            rect = (r.left, r.top, r.right, r.bottom)
-            title = (w.CachedName or "").strip()
-            if not title or w.CachedIsOffscreen or not self._on_display(rect):
-                continue
-            windows.append((title, w))
-        foreground = ""
-        try:
-            import ctypes
-
-            hwnd = ctypes.windll.user32.GetForegroundWindow()
-            if hwnd:
-                foreground = (uia.ElementFromHandle(hwnd).CurrentName or "").strip()
-        except Exception:
-            pass
-        order = sorted(windows, key=lambda tw: tw[0] != foreground)  # the active window first, then z-order
+        shown = visible_windows(self._windows())
+        fg = ctypes.windll.user32.GetForegroundWindow() or 0
+        foreground = next((w.title for w, _ in shown if w.hwnd == fg), "")
+        order = sorted(shown, key=lambda wa: wa[0].hwnd != fg)  # the active window first, then z-order
         elements: list[UIElement] = []
-        for title, w in order[: self.max_windows]:
-            found = w.FindAllBuildCache(_TREE_DESCENDANTS, view, cache)
+        for w, above in order[: self.max_windows]:
+            try:
+                found = uia.ElementFromHandle(w.hwnd).FindAllBuildCache(_TREE_DESCENDANTS, self._condition, cache)
+            except Exception:
+                continue  # the window closed meanwhile, or its app does not answer
+            items = []
             for i in range(found.Length):
+                e = found.GetElement(i)
+                r = e.CachedBoundingRectangle
+                items.append((e, _ROLES.get(e.CachedControlType, "custom"),
+                              (float(r.left), float(r.top), float(r.right), float(r.bottom))))
+            # What sits in a scroll bar is its arrows and thumb; a menu in the title bar's
+            # row is the window's system menu. Tabs drawn into the title bar are kept.
+            scrollbars = [rect for _, role, rect in items if role == "scrollbar"]
+            titlebars = [rect for _, role, rect in items if role == "titlebar"]
+            for e, role, rect in items:
                 if len(elements) >= self.max_elements:
                     break
-                e = found.GetElement(i)
-                role = _ROLES.get(e.CachedControlType, "custom")
+                cx, cy = (rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2
+                if any(_inside(cx, cy, sb) for sb in scrollbars):
+                    continue
+                if role in {"menuitem", "menubar"} and any(tb[1] <= cy < tb[3] for tb in titlebars):
+                    continue
                 name = " ".join((e.CachedName or "").split())
+                if role in _SKIP_ROLES or not (name or (role in {"edit", "combobox", "document"})):
+                    continue
+                if e.CachedIsOffscreen or not self._on_display(rect):
+                    continue
+                if not _inside(cx, cy, w.rect) or _covered(cx, cy, above):
+                    continue  # scrolled out of its window, or under a window above it
                 value = ""
                 try:
                     v = e.GetCachedPropertyValue(_VALUE)
-                    value = " ".join(str(v).split()) if isinstance(v, str) else ""
+                    value = " ".join(v.split()) if isinstance(v, str) else ""
                 except Exception:
                     pass
-                if role in _SKIP_ROLES or not (name or (role in {"edit", "combobox", "document"})):
-                    continue
-                r = e.CachedBoundingRectangle
-                rect = (float(r.left), float(r.top), float(r.right), float(r.bottom))
-                if e.CachedIsOffscreen or not self._on_display(rect):
-                    continue
                 elements.append(UIElement(name=name, role=role, rect=rect, value=value,
-                                          enabled=bool(e.CachedIsEnabled), window=title))
-        return ScreenElements(windows=[t for t, _ in windows][:MAX_TITLES], elements=elements,
+                                          enabled=bool(e.CachedIsEnabled), window=w.title))
+        return ScreenElements(windows=[w.title for w, _ in shown][:MAX_TITLES], elements=elements,
                               foreground=foreground, read_ms=(time.perf_counter() - t0) * 1000)
+
+    async def titles(self) -> ScreenElements | None:
+        """Only the window titles: a few milliseconds, against tens to hundreds
+        for a full read, which waits on every app it reads."""
+        import ctypes
+
+        try:
+            t0 = time.perf_counter()
+            shown = visible_windows(self._windows())
+            fg = ctypes.windll.user32.GetForegroundWindow() or 0
+            return ScreenElements(windows=[w.title for w, _ in shown][:MAX_TITLES],
+                                  foreground=next((w.title for w, _ in shown if w.hwnd == fg), ""),
+                                  read_ms=(time.perf_counter() - t0) * 1000)
+        except Exception:
+            return None
 
     async def snapshot(self) -> ScreenElements | None:
         loop = asyncio.get_running_loop()

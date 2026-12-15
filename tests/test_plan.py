@@ -196,3 +196,24 @@ def test_a_wait_on_a_still_screen_ends_early():
     result = asyncio.run(planner.run("t"))
     assert result.status == "done" and planner.b.clock.now() - t0 < 2.0
     assert "stopped changing" in provider.calls[1]["messages"][1].content
+
+
+def test_a_wait_for_a_window_reads_only_titles():
+    class TitledScreen(FakeScreen):
+        titles_read = 0
+
+        async def titles(self):
+            self.titles_read += 1
+            return ScreenElements(windows=list(self.windows), foreground=self.windows[0])
+
+    screen = TitledScreen(["Блокнот"], [el("Файл", "menuitem", window="Блокнот")])
+
+    def on_click(x, y):
+        screen.windows = ["Сохранение", "Блокнот"]
+
+    screen.on_click = on_click
+    planner, provider, _ = make(['click "Файл"\nwait "Сохранить как"\ndone "ok"\n'], screen)
+    reads_before = screen.reads
+    assert asyncio.run(planner.run("t")).status == "done"
+    assert screen.titles_read >= 1
+    assert screen.reads - reads_before == 2  # the plan's list and the click's find: the wait read no app

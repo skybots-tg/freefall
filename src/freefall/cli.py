@@ -707,6 +707,10 @@ def _preload_run(cfg: Config) -> None:
 
         Image.new("RGB", (8, 8)).save(io.BytesIO(), "JPEG")  # loads the JPEG encoder
         get_provider(cfg.provider, cfg)  # imports the vendor's adapter
+        if cfg.plan and sys.platform == "win32":
+            from .act import uia
+
+            uia.preload()  # comtypes and its UI Automation wrapper, about 0.3 s
     except Exception:
         pass  # the run itself reports what is missing
 
