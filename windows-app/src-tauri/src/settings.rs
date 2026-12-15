@@ -36,7 +36,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            provider: "openrouter:anthropic/claude-haiku-5.5".into(),
+            provider: "anthropic:claude-haiku-5-5".into(),
             decider: "local".into(),
             max_turns: 8,
             live_ack: false,

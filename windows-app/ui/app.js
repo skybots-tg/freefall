@@ -8,9 +8,11 @@
   const $ = (s) => document.querySelector(s);
 
   // Presets shown in Settings; the first one is the default. `per` is a rough cost of a 5-turn task.
-  // Haiku 5.5 is first: in a 75-run comparison it hit every target, answered fastest
-  // and cost about half of Gemini Flash Lite per step.
+  // Haiku 5.5 leads: in a 75-run comparison it hit every target, answered fastest
+  // and cost about half of Gemini Flash Lite per step. Direct from Anthropic first,
+  // the same model through OpenRouter next for people with one OpenRouter key.
   const MODELS = [
+    { spec: "anthropic:claude-haiku-5-5", name: "Claude Haiku 5.5", via: "Anthropic", per: "≈ $0.001" },
     { spec: "openrouter:anthropic/claude-haiku-5.5", name: "Claude Haiku 5.5", via: "OpenRouter", per: "≈ $0.001" },
     { spec: "openrouter:google/gemini-3.1-flash-lite", name: "Gemini 3.1 Flash Lite", via: "OpenRouter", per: "≈ $0.003" },
     { spec: "gemini:gemini-3.1-flash-lite", name: "Gemini 3.1 Flash Lite", via: "Google", per: "≈ $0.003" },
