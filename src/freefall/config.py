@@ -71,6 +71,9 @@ class Config:
 
     # brain
     max_turns: int = 6
+    # Plan mode (Windows): one request writes the steps by element name, a local
+    # runner carries them out with UI Automation. Off: the screenshot loop.
+    plan: bool = False
     max_seconds: float = 120.0
     max_tokens: int = 600
     frames_per_turn: int = 1

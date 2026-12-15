@@ -41,6 +41,7 @@ def _config_from_args(args) -> Config:
         "stt": getattr(args, "stt", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "plan": True if getattr(args, "plan", False) else None,
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     if getattr(args, "exclude_app", None):
@@ -588,7 +589,17 @@ async def _run_async(args, cfg: Config) -> int:
             out("nothing to do: pass --text or --voice/--voice-file")
             return 2
         out(f"task: {task_text}")
-        result = await brain.run(task_text)
+        planner = None
+        if cfg.plan:
+            from .act.uia import make_screen
+            from .brain.plan import Planner
+
+            screen = make_screen(display)
+            if screen is None:
+                out("plan mode needs Windows UI Automation (comtypes); using the screenshot loop")
+            else:
+                planner = Planner(brain, screen)
+        result = await (planner.run(task_text) if planner else brain.run(task_text))
     except KeyboardInterrupt:
         killswitch.trigger("Ctrl+C")
         raise
@@ -897,6 +908,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.add_argument("--events", action="store_true",
                    help="for apps: JSON events on stdout, log on stderr, control messages on stdin")
+    r.add_argument("--plan", action="store_true",
+                   help="Windows: one request writes the whole plan by element name, a local runner carries it out")
     r.add_argument("--wait-task", action="store_true",
                    help='with --events: load now, then read the task from stdin as '
                         '{"type": "task", "text": "...", "live": false}')

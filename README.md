@@ -98,6 +98,8 @@ Run the installer: it puts Freefall in the Start menu for your user only, no adm
 
 The app looks for `freefall.exe` at the path set in Settings, in `FREEFALL_BIN`, in a `.venv` next to or above the app, in the `.venv` of the checkout it was built from, then on PATH. `freefall-desktop.exe --task "..."` opens the panel and dry-runs the task; `--autostart` starts it in the tray without the panel. `FREEFALL_SHOW_IN_CAPTURE=1` makes the windows visible to screenshots for demos (the model then sees them too).
 
+**Plan mode (prototype, Windows): `freefall run --plan`.** One request gets the screenshot and the list of windows and elements from Windows UI Automation and writes the whole plan by element name (`click "Отправить"`, `wait "Сохранение"`, `check "report.txt"`). A local runner finds each element, waits for windows that are still opening and checks the result, and asks the model again only when a step fails. On a drawn desktop with four everyday tasks it needs one request a task: median 1.9 s against 3.3 s for the screenshot loop. Reading real windows needs `comtypes` and has not been checked on real apps yet; without it the run falls back to the screenshot loop.
+
 `freefall run --events` is the protocol between the two: JSON lines on stdout (`ready`, `turn`, `cmd`, `action` with screen points, `say`, `confirm_request`, `turn_done`, `result` with tokens and cost), the human log on stderr, and `{"type":"stop"}` or `{"type":"confirm","id":N,"ok":true}` on stdin. Closing stdin stops the run. With `--wait-task` the brain loads first and takes the task from stdin as `{"type":"task","text":"...","live":false}`: the app starts it when the panel opens, so a task skips Python's start-up (about 0.4 s).
 
 ## How it works

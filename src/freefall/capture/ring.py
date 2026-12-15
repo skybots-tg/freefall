@@ -14,6 +14,7 @@ class FrameRing:
         self._lock = threading.Lock()
         self._seq = 0
         self.last_changed_t: float | None = None
+        self.last_grab_t: float | None = None  # newest grab, kept or not: the ring shows the screen as of then
         self._booster = None
 
     def set_booster(self, fn) -> None:
@@ -25,6 +26,20 @@ class FrameRing:
         for the screen to react. A no-op without a local capturer."""
         if self._booster is not None:
             self._booster(seconds)
+
+    async def fresh(self, t: float, timeout: float = 0.5) -> Frame | None:
+        """The newest frame once the screen was grabbed at or after `t`.
+        Without a local capturer (frames pushed from outside) there is no
+        grab clock: the newest frame is returned at once."""
+        import asyncio
+
+        self.boost(timeout)
+        if self._booster is not None:
+            loop = asyncio.get_running_loop()
+            end = loop.time() + timeout
+            while (self.last_grab_t is None or self.last_grab_t < t) and loop.time() < end:
+                await asyncio.sleep(0.01)
+        return self.newest()
 
     def push(self, frame: Frame, *, seq: int | None = None) -> Frame:
         with self._lock:

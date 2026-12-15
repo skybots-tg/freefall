@@ -66,6 +66,7 @@ class Capturer:
             newest = self.ring.newest()
             if newest is not None:
                 newest.meta["verified_t"] = t
+            self.ring.last_grab_t = t
             return None
         jpeg = encode_jpeg(img, self.jpeg_quality)
         self.stats["encode_ms"] = round((time.monotonic() - t1) * 1000, 1)
@@ -81,6 +82,7 @@ class Capturer:
             meta={"grab_ms": self.stats["grab_ms"], "encode_ms": self.stats["encode_ms"], "backend": self.backend.name},
         )
         self.ring.push(frame)
+        self.ring.last_grab_t = t
         if self.on_frame:
             self.on_frame(frame)
         return frame
