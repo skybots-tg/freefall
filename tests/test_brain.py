@@ -113,6 +113,53 @@ def test_no_commands_produces_feedback():
     assert "no valid command lines" in provider.calls[1]["messages"][1].content
 
 
+class Recorder:
+    def __init__(self):
+        self.events = []
+
+    def event(self, type_, **fields):
+        self.events.append({"type": type_, **fields})
+
+
+AFTER_DONE = 'press win\ndone "x"\npress win\ntype "again"\n'
+
+
+def test_commands_after_done_never_run_and_the_stream_is_closed():
+    # Some models repeat the whole plan after done; in Live mode that would
+    # press Save twice. Small chunks: done ends the read mid-reply.
+    brain, provider, backend, _ = make(AFTER_DONE)
+    result = asyncio.run(brain.run("open start"))
+    assert result.status == "done" and result.summary == "x"
+    assert result.commands == 2 and len(provider.calls) == 1
+    assert [t.command for t in result.timings] == ["press win", 'done "x"']
+    assert len([e for e in backend.posted if e.kind == "key_down"]) == 1
+    assert not [e for e in backend.posted if e.kind == "unicode"]
+    assert provider.timing.done_at is None  # closed before the reply ended
+
+
+def test_lines_after_done_in_the_same_chunk_are_dropped_and_logged():
+    brain, provider, backend, _ = make(AFTER_DONE)
+    provider.chunk = len(AFTER_DONE)  # the whole reply in one chunk: all four lines parse at once
+    brain.telemetry = Recorder()
+    result = asyncio.run(brain.run("open start"))
+    assert result.status == "done" and result.commands == 2
+    assert [t.command for t in result.timings] == ["press win", 'done "x"']
+    assert not [e for e in backend.posted if e.kind == "unicode"]
+    ignored = [e["raw"] for e in brain.telemetry.events if e["type"] == "ignored_after_done"]
+    assert ignored == ["press win", 'type "again"']
+    cmds = [e["raw"] for e in brain.telemetry.events if e["type"] == "cmd"]
+    assert cmds == ["press win", 'done "x"']
+
+
+def test_blank_text_after_done_is_read_to_the_end_for_token_usage():
+    # Providers report usage when the stream ends: a reply that only has
+    # blank lines after done is not cut short.
+    brain, provider, backend, _ = make('press win\ndone "x"\n\n   \n\n')
+    result = asyncio.run(brain.run("open start"))
+    assert result.status == "done" and result.commands == 2
+    assert provider.timing.done_at is not None
+
+
 def test_note_and_task_commands_update_store():
     brain, provider, backend, _ = make(['note "the button is blue"\ntask add "second job"\ndone "ok"\n'])
     asyncio.run(brain.run("first job"))

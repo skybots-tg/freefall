@@ -2,9 +2,11 @@
 
 Per turn: take the newest frame, build context, stream the model, parse each
 complete line and push it onto a dispatch queue while the model keeps
-writing. A single dispatcher task runs safety -> executor in order. After the
-stream ends, wait for the screen to react, then start the next turn with the
-newest frame, held modifiers and confirmed commands.
+writing. A single dispatcher task runs safety -> executor in order. A `done`
+line ends the reply: nothing after it is queued, and the stream is closed if
+the model keeps writing. After the stream ends, wait for the screen to react,
+then start the next turn with the newest frame, held modifiers and confirmed
+commands.
 """
 from __future__ import annotations
 
@@ -494,14 +496,26 @@ class Brain:
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
+        # Set once a `done` line is queued: nothing after it in this reply runs
+        # (some models repeat the whole plan after done). Blank text after done
+        # is read to the end, where providers report token usage; any other
+        # text stops the read and the stream is closed (`cut`).
+        done_seen = False
+        cut = False
+        n_ignored = 0
         text_parts: list[str] = []
         timing_obj = None
 
         def handle(parsed: list, now: float, ls: float | None) -> None:
-            nonlocal n_cmds
+            nonlocal n_cmds, done_seen, n_ignored
             pt = getattr(self.provider, "timing", None)
             headers_t = _mono_to_session(self.clock, getattr(pt, "headers_at", None))
             for p in parsed:
+                if done_seen:
+                    n_ignored += 1
+                    self.print(f"ignored after done: {p.raw!r}")
+                    self._log("ignored_after_done", turn=turn, raw=p.raw)
+                    continue
                 if isinstance(p, Rejected):
                     self.print(f"rejected: {p.raw!r} ({p.reason})")
                     self.feedback.append(f"rejected {p.raw!r}: {p.reason}")
@@ -524,6 +538,8 @@ class Brain:
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment))
+                if p.verb == "done":
+                    done_seen = True
 
         try:
             async for chunk in stream:
@@ -532,16 +548,26 @@ class Brain:
                 if self.killswitch.stopped or self.interrupted.is_set():
                     stopped = True
                     break
+                if done_seen:
+                    if chunk.strip():
+                        cut = True  # the model kept writing after done
+                        break
+                    continue
                 if line_start is None and chunk.strip():
                     line_start = now
                 if "\n" in chunk:
                     parsed = parser.feed(chunk)
                     handle(parsed, now, line_start)
+                    if done_seen and (n_ignored or parser.buffer.strip()):
+                        cut = True
+                        break
                     line_start = now if parser.buffer.strip() else None
                 else:
                     parser.feed(chunk)
             else:
                 handle(parser.flush(), self.clock.now(), line_start)
+            if cut:
+                self.print("done: the rest of the reply is ignored, stream closed")
             queue.put_nowait(None)
             await disp_task
         except (asyncio.CancelledError, Exception) as exc:
@@ -558,7 +584,7 @@ class Brain:
             if replan_task:
                 replan_task.cancel()
             aclose = getattr(stream, "aclose", None)
-            if stopped and aclose:
+            if (stopped or cut) and aclose:
                 try:
                     await aclose()
                 except Exception:
