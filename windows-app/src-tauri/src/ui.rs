@@ -33,6 +33,12 @@ pub struct UiState {
     /// Foreground window before the panel popped up for a confirmation.
     prev_foreground: AtomicIsize,
     confirm_open: AtomicBool,
+    /// The panel has had focus since it was last shown. Windows may refuse focus to a
+    /// panel opened from the background; such a panel must not vanish on its first blur.
+    had_focus: AtomicBool,
+    /// Unix ms when the panel was last shown. Right after a show, Windows can bounce focus
+    /// back to the program that launched Freefall; that blur is not the user clicking away.
+    shown_at: AtomicU64,
     /// False when another program already owns the hotkey.
     pub hotkey_failed: AtomicBool,
     /// Where the overlay is shown, for an overlay page that loads after the task started.
@@ -108,9 +114,14 @@ fn build_panel(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .build()?;
     let app_c = app.clone();
     w.on_window_event(move |e| match e {
+        WindowEvent::Focused(true) => {
+            app_c.state::<UiState>().had_focus.store(true, Ordering::SeqCst);
+        }
         WindowEvent::Focused(false) => {
             let state = app_c.state::<UiState>();
-            if !settings::load(&app_c).pinned && !state.confirm_open.load(Ordering::SeqCst) {
+            let had_focus = state.had_focus.swap(false, Ordering::SeqCst);
+            let just_shown = now_ms().saturating_sub(state.shown_at.load(Ordering::SeqCst)) < 500;
+            if had_focus && !just_shown && !settings::load(&app_c).pinned && !state.confirm_open.load(Ordering::SeqCst) {
                 state.blur_hidden_at.store(now_ms(), Ordering::SeqCst);
                 if let Some(p) = app_c.get_webview_window(PANEL) {
                     let _ = p.hide();
@@ -215,6 +226,11 @@ fn place_panel(app: &AppHandle, w: &WebviewWindow, anchor: Option<Rect>) {
 pub fn show_panel(app: &AppHandle, anchor: Option<Rect>) {
     let Some(w) = app.get_webview_window(PANEL) else { return };
     place_panel(app, &w, anchor);
+    if !w.is_visible().unwrap_or(false) {
+        let state = app.state::<UiState>();
+        state.had_focus.store(false, Ordering::SeqCst);
+        state.shown_at.store(now_ms(), Ordering::SeqCst);
+    }
     let _ = w.show();
     let _ = w.unminimize();
     let _ = w.set_focus();
