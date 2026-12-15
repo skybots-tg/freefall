@@ -101,6 +101,7 @@
     await refreshEnv();
     updateChips();
     updateRunButton();
+    renderIdeas();
     taskInput.focus();
     let launch = null;
     try { launch = await invoke("launch_task"); } catch (e) {}
@@ -137,10 +138,40 @@
 
   function updateChips() {
     const chip = $("#hotkey-chip");
-    chip.textContent = (settings.hotkey || "").split("+").join(" ");
-    chip.classList.toggle("warn", env.hotkey_ok === false);
-    chip.title = env.hotkey_ok === false ? t("hint.hotkey.busy") : "";
-    $("#model-chip").textContent = modelShort(settings.provider);
+    chip.innerHTML = (settings.hotkey || "").split("+").filter(Boolean).map((k) => `<kbd>${esc(k.trim())}</kbd>`).join("");
+    const hk = chip.closest(".hk");
+    hk.classList.toggle("warn", env.hotkey_ok === false);
+    hk.title = env.hotkey_ok === false ? t("hint.hotkey.busy") : "";
+    $("#model-chip").innerHTML = `<span></span>${svgUse("i-chev")}`;
+    $("#model-chip span").textContent = modelShort(settings.provider);
+  }
+
+  /* Ideas under the composer: the last few tasks, or examples on a fresh install. */
+  async function renderIdeas() {
+    let items = [];
+    try { items = await invoke("get_history"); } catch (e) {}
+    const seen = new Set();
+    const recent = [];
+    for (const it of items) {
+      const key = String(it.text || "").trim();
+      if (key && !seen.has(key.toLowerCase())) { seen.add(key.toLowerCase()); recent.push(key); }
+      if (recent.length === 4) break;
+    }
+    const list = recent.length ? recent : [t("ex.1"), t("ex.2"), t("ex.3")];
+    $("#ideas-title").textContent = t(recent.length ? "empty.recent" : "empty.examples");
+    const ul = $("#ideas");
+    ul.innerHTML = "";
+    for (const text of list) {
+      const li = document.createElement("li");
+      li.innerHTML = `<button class="idea">${svgUse(recent.length ? "i-clock" : "i-go")}<span></span></button>`;
+      li.querySelector("span").textContent = text;
+      li.querySelector("button").addEventListener("click", () => {
+        taskInput.value = text;
+        taskInput.dispatchEvent(new Event("input"));
+        taskInput.focus();
+      });
+      ul.appendChild(li);
+    }
   }
 
   function updateRunButton() {
@@ -191,6 +222,7 @@
     $("#result").hidden = true;
     $("#log").textContent = "";
     $("#btn-stop").disabled = false;
+    $("#btn-stop").hidden = false;
     renderRunChips();
     setStatus("starting");
     clearInterval(beginRun._timer);
@@ -221,12 +253,13 @@
 
   function renderRunChips() {
     if (!run) return;
-    const chips = [];
-    if (run.turns) chips.push(`<span class="chip"><b>${run.turns}</b>&nbsp;${t("chip.turns")}</span>`);
-    if (run.tokensIn || run.tokensOut) chips.push(`<span class="chip"><b>${FF.num(run.tokensIn + run.tokensOut)}</b>&nbsp;${t("chip.tokens")}</span>`);
+    const parts = [];
+    if (run.turns) parts.push(`<span><b>${run.turns}</b> ${esc(FF.plural(run.turns, "turns"))}</span>`);
+    const tokens = run.tokensIn + run.tokensOut;
+    if (tokens) parts.push(`<span><b>${FF.num(tokens)}</b> ${esc(FF.plural(tokens, "tokens"))}</span>`);
     const money = FF.money(run.costUsd);
-    if (money) chips.push(`<span class="chip"><b>${esc(money)}</b></span>`);
-    $("#chips").innerHTML = chips.join("");
+    if (money) parts.push(`<span><b>${esc(money)}</b></span>`);
+    $("#chips").innerHTML = parts.join("");
   }
 
   function onEvent(ev) {
@@ -326,22 +359,24 @@
   function finishRun(state, text) {
     if (!run) return;
     run.finished = true;
+    run.endedAt = Date.now();
     hideConfirm();
     clearInterval(beginRun._timer);
     $("#steps").querySelectorAll(".looking").forEach((r) => r.remove());
     $("#steps").querySelectorAll(".current").forEach((r) => r.classList.remove("current"));
-    $("#btn-stop").disabled = true;
+    $("#btn-stop").hidden = true;
     setStatus(state === "done" ? "done" : state === "stopped" ? "stopped" : "error");
     const res = $("#result");
     if (state === "done" && !run.live) {
       res.className = "result neutral";
-      res.innerHTML = `<b></b><span></span>`;
+      res.innerHTML = `<div><b></b><span></span></div>`;
       res.querySelector("b").textContent = t("result.dry");
       res.querySelector("span").textContent = text || "";
       res.hidden = false;
     } else if (text) {
       res.className = "result " + (state === "done" ? "ok" : state === "stopped" ? "neutral" : "bad");
-      res.textContent = text;
+      res.innerHTML = "<div></div>";
+      res.firstChild.textContent = text;
       res.hidden = false;
     }
     requestAnimationFrame(() => { const st = $("#steps"); st.scrollTop = st.scrollHeight; });
@@ -355,6 +390,7 @@
       },
     }).catch(() => {});
     if (state === "done") taskInput.select();
+    setTimeout(renderIdeas, 300);
   }
 
   /* ------------------------------------------------------------ confirmation */
@@ -404,10 +440,12 @@
       const mins = Math.round((Date.now() - (it.at || 0)) / 60000);
       const when = mins < 60 ? rtf.format(-mins, "minute") : mins < 1440 ? rtf.format(-Math.round(mins / 60), "hour") : rtf.format(-Math.round(mins / 1440), "day");
       const money = FF.money(it.cost_usd);
+      const ico = it.status === "done" ? "i-check" : it.status === "error" ? "i-x" : "i-stop";
+      const mode = it.live ? `<span class="live">${svgUse("i-bolt")}${esc(t("mode.live"))}</span><br>` : "";
       li.innerHTML =
-        `<span class="hdot ${esc(it.status)}"></span>` +
+        `<svg class="hico ${esc(it.status)}"><use href="#${ico}"/></svg>` +
         `<div class="htext"><b></b><span></span></div>` +
-        `<div class="hmeta"><span class="badge ${it.live ? "live" : "dry"}">${esc(t(it.live ? "mode.live" : "mode.dry"))}</span><br>${esc(when)}${money ? "<br>" + esc(money) : ""}</div>`;
+        `<div class="hmeta">${mode}${esc(when)}${money ? "<br>" + esc(money) : ""}</div>`;
       li.querySelector("b").textContent = it.text;
       li.querySelector(".htext span").textContent = FF.clip(it.summary || "", 90);
       li.addEventListener("click", () => {
@@ -579,12 +617,6 @@
     if (logOpen && run) { el.textContent = run.log.join("\n"); el.scrollTop = el.scrollHeight; }
   });
   document.querySelectorAll(".modes button").forEach((b) => b.addEventListener("click", () => applyMode(b.dataset.mode === "live", true)));
-  document.querySelectorAll(".example").forEach((b) =>
-    b.addEventListener("click", () => {
-      taskInput.value = b.textContent;
-      taskInput.focus();
-      updateRunButton();
-    }));
   $("#btn-history").addEventListener("click", () => setView(shell.dataset.view === "history" ? "home" : "history"));
   $("#btn-settings").addEventListener("click", () => setView(shell.dataset.view === "settings" ? "home" : "settings"));
   $("#model-chip").addEventListener("click", () => setView("settings"));
@@ -629,6 +661,9 @@
     applyMode(!!settings.live, false);
     setStatus($("#status").dataset.state);
     renderSettings();
+    renderIdeas();
+    updateChips();
+    renderRunChips();
     saveSettings();
   });
   $("#ff-path").addEventListener("change", async (e) => {
@@ -658,6 +693,16 @@
   listen("navigate", (e) => setView(e.payload));
   listen("panel-shown", () => {
     refreshEnv();
+    // A finished task stays on screen for a while, then the panel starts fresh.
+    if (run && run.finished && Date.now() - run.endedAt > 120000) {
+      run = null;
+      $("#now").hidden = true;
+      $("#empty").hidden = false;
+      setStatus("idle");
+      taskInput.value = "";
+      updateRunButton();
+      renderIdeas();
+    }
     if (shell.dataset.view === "home" && $("#confirm-modal").hidden) setTimeout(() => taskInput.focus(), 50);
   });
 

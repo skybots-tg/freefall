@@ -48,14 +48,15 @@
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
       const live = document.body.classList.contains("live");
+      ctx.shadowColor = "rgba(0, 0, 0, .35)";
+      ctx.shadowBlur = 3;
       for (let i = 1; i < trail.length; i++) {
         const a = trail[i - 1];
         const b = trail[i];
         const life = 1 - (now - b.t) / 520;
-        ctx.strokeStyle = live ? `rgba(255, ${70 + 60 * life}, ${90 - 20 * life}, ${0.75 * life})` : `rgba(255, ${110 + 40 * life}, 69, ${0.7 * life})`;
-        ctx.lineWidth = 1.5 + 9 * life * life;
-        ctx.shadowColor = live ? "rgba(255,46,99,.6)" : "rgba(255,122,69,.6)";
-        ctx.shadowBlur = 14 * life;
+        // one colour: the accent when acting for real, a quiet grey on a dry run
+        ctx.strokeStyle = live ? `rgba(242, 92, 42, ${0.8 * life})` : `rgba(235, 235, 240, ${0.7 * life})`;
+        ctx.lineWidth = 1 + 5 * life * life;
         ctx.beginPath();
         ctx.moveTo(a.x + 3, a.y + 3);
         ctx.lineTo(b.x + 3, b.y + 3);

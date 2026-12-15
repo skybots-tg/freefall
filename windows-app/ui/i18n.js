@@ -14,7 +14,7 @@
       "status.done": "Готово",
       "status.stopped": "Остановлено",
       "status.error": "Ошибка",
-      "placeholder.task": "Что сделать? Например: открой Блокнот и напиши список покупок",
+      "placeholder.task": "Что сделать на компьютере?",
       "mode.dry": "Проба",
       "mode.live": "Вживую",
       "hint.dry": "Модель смотрит на экран и составляет план. Ничего не нажимается",
@@ -32,15 +32,15 @@
       "btn.quit": "Выйти из Freefall",
       "btn.log": "Журнал",
       "btn.clear": "Очистить",
-      "empty.title": "Скажите, что сделать",
-      "empty.sub": "Freefall смотрит на экран и сам кликает, печатает и листает",
+      "empty.examples": "Например",
+      "empty.recent": "Недавние",
+      "hint.enter": "запустить",
+      "hint.open": "открыть отовсюду",
       "ex.1": "Открой Блокнот и напиши «Привет»",
       "ex.2": "Открой калькулятор и посчитай 17 × 23",
       "ex.3": "Открой параметры экрана",
       "step.looking": "Смотрит на экран",
       "step.turn": "ход",
-      "chip.turns": "ходов",
-      "chip.tokens": "токенов",
       "chip.free": "бесплатно",
       "confirm.title": "Агент спрашивает разрешения",
       "confirm.allow": "Разрешить",
@@ -81,8 +81,8 @@
       "banner.nokey": "Добавьте ключ для модели",
       "banner.open": "Открыть настройки",
       "err.exit": "Агент завершился с ошибкой",
-      "overlay.dry": "Проба · ничего не нажимается",
-      "overlay.live": "Вживую · Esc дважды, чтобы остановить",
+      "overlay.dry": "Проба, ничего не нажимается",
+      "overlay.live": "Вживую, Esc дважды остановит",
       "overlay.confirm": "Ждёт вашего решения в панели",
       "overlay.paused": "Пауза: вы двигаете мышь",
       "time.s": "с",
@@ -98,7 +98,7 @@
       "status.done": "Done",
       "status.stopped": "Stopped",
       "status.error": "Error",
-      "placeholder.task": "What should I do? For example: open Notepad and write a shopping list",
+      "placeholder.task": "What should I do on this PC?",
       "mode.dry": "Dry run",
       "mode.live": "Live",
       "hint.dry": "The model looks at the screen and plans. Nothing is clicked",
@@ -116,15 +116,15 @@
       "btn.quit": "Quit Freefall",
       "btn.log": "Log",
       "btn.clear": "Clear",
-      "empty.title": "Tell me what to do",
-      "empty.sub": "Freefall looks at your screen and clicks, types and scrolls for you",
+      "empty.examples": "Try",
+      "empty.recent": "Recent",
+      "hint.enter": "run",
+      "hint.open": "open from anywhere",
       "ex.1": "Open Notepad and type “Hello”",
       "ex.2": "Open Calculator and work out 17 × 23",
       "ex.3": "Open the display settings",
       "step.looking": "Looking at the screen",
       "step.turn": "turn",
-      "chip.turns": "turns",
-      "chip.tokens": "tokens",
       "chip.free": "free",
       "confirm.title": "The agent asks for permission",
       "confirm.allow": "Allow",
@@ -165,8 +165,8 @@
       "banner.nokey": "Add a key for the model",
       "banner.open": "Open Settings",
       "err.exit": "The agent quit with an error",
-      "overlay.dry": "Dry run · nothing is clicked",
-      "overlay.live": "Live · press Esc twice to stop",
+      "overlay.dry": "Dry run, nothing is clicked",
+      "overlay.live": "Live, Esc twice stops it",
       "overlay.confirm": "Waiting for your answer in the panel",
       "overlay.paused": "Paused: you are using the mouse",
       "time.s": "s",
@@ -278,9 +278,21 @@
     return "$" + (usd < 0.01 ? usd.toFixed(4) : usd.toFixed(3));
   }
 
+  // Russian has three plural forms: 1 ход, 2 хода, 5 ходов.
+  const FORMS = {
+    ru: { turns: ["ход", "хода", "ходов"], tokens: ["токен", "токена", "токенов"] },
+    en: { turns: ["turn", "turns"], tokens: ["token", "tokens"] },
+  };
+  function plural(n, key) {
+    const f = (FORMS[lang] || FORMS.en)[key];
+    const rule = new Intl.PluralRules(lang === "ru" ? "ru" : "en").select(Number(n));
+    if (lang === "ru") return f[{ one: 0, few: 1 }[rule] ?? 2];
+    return f[rule === "one" ? 0 : 1];
+  }
+
   function num(n) {
     return Number(n || 0).toLocaleString(lang === "ru" ? "ru" : "en");
   }
 
-  window.FF = { t, apply, setLang, describe, prettyKeys, money, num, clip, get lang() { return lang; } };
+  window.FF = { t, apply, setLang, describe, prettyKeys, money, num, plural, clip, get lang() { return lang; } };
 })();
