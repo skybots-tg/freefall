@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -45,6 +46,9 @@ Tools:
 - task(op, text): op "delegate" hands long or multi-app jobs to the planner (it works while you keep talking; you get a note when it ends), "add" notes a task for later, "status" lists tasks, "stop" stops the delegated job.
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
+if sys.platform == "win32":
+    LIVE_PROMPT = LIVE_PROMPT.replace("on the user's Mac", "on the user's Windows computer").replace(
+        "press cmd+a ", "press ctrl+a")
 
 TOOLS = [
     ToolSpec(

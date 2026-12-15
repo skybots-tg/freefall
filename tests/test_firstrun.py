@@ -4,11 +4,12 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
+import os
 from tempfile import TemporaryDirectory
 
+from _local_ws import SOCK_DIR, local_connect, local_serve
+
 from PIL import Image
-from websockets.asyncio.client import unix_connect
-from websockets.asyncio.server import unix_serve
 
 import pytest
 
@@ -44,7 +45,7 @@ def test_doctor_all_good(monkeypatch):
 def test_doctor_explains_missing_permissions_and_keys(monkeypatch):
     _clear_keys(monkeypatch)
     perms = [("Screen Recording", "MISSING", ""), ("Accessibility", "ok", ""), ("Microphone", "DENIED", "")]
-    fixes = doctor_fixes(perms, set(), set(), Config(), host_app="Terminal")
+    fixes = doctor_fixes(perms, set(), set(), Config(), host_app="Terminal", windows=False)
     text = "\n".join(fixes)
     assert len(fixes) == 3
     assert "Screen Recording is off" in text and "turn on Terminal" in text
@@ -53,6 +54,23 @@ def test_doctor_explains_missing_permissions_and_keys(monkeypatch):
     assert "No model is reachable" in text and "fake:demo" in text
     assert not any("MISSING" in f for f in fixes)
     assert "offline 'local' checker" in doctor_notes(Config())[0]
+
+
+def test_doctor_on_windows_names_settings_and_powershell(monkeypatch):
+    _clear_keys(monkeypatch)
+    perms = [("Screen capture", "ERROR", ""), ("Input hooks", "MISSING", ""), ("Administrator", "no", ""),
+             ("Microphone", "DENIED", "")]
+    fixes = doctor_fixes(perms, set(), set(), Config(), windows=True)
+    text = "\n".join(fixes)
+    assert len(fixes) == 4
+    assert "cannot capture the screen" in text and "low-level input hooks" in text
+    assert "ms-settings:privacy-microphone" in text
+    assert '$env:OPENROUTER_API_KEY="..."' in text and "Freefall.app" not in text
+    ok = [("Screen capture", "ok", ""), ("Input hooks", "ok", ""), ("Administrator", "no", ""),
+          ("Microphone", "ok", "")]
+    monkeypatch.setenv("OPENROUTER_API_KEY", "x")
+    assert doctor_fixes(ok, {"openrouter"}, set(), Config(provider="openrouter:x", decider="local"),
+                        windows=True) == []
 
 
 def test_doctor_points_to_a_model_you_have_a_key_for(monkeypatch):
@@ -190,10 +208,10 @@ def test_demo_runs_end_to_end_in_dry_run():
 
     async def run():
         hub = Hub(Config(provider="fake:demo", decider="local"))
-        with TemporaryDirectory(dir="/tmp") as tmp:
+        with TemporaryDirectory(dir=SOCK_DIR) as tmp:
             async with (
-                unix_serve(hub.websocket, tmp + "/ws"),
-                unix_connect(tmp + "/ws", uri="ws://localhost/v1/session") as ws,
+                local_serve(hub.websocket, os.path.join(tmp, "ws")),
+                local_connect(os.path.join(tmp, "ws"), uri="ws://localhost/v1/session") as ws,
             ):
                 await _send(ws, "session.create", mode="dry-run", modes=["dry-run"])
                 await ws.send(_frame())
@@ -225,10 +243,10 @@ def test_demo_runs_end_to_end_in_dry_run():
 @asynccontextmanager
 async def _session(cfg, mode):
     hub = Hub(cfg)
-    with TemporaryDirectory(dir="/tmp") as tmp:
+    with TemporaryDirectory(dir=SOCK_DIR) as tmp:
         async with (
-            unix_serve(hub.websocket, tmp + "/ws"),
-            unix_connect(tmp + "/ws", uri="ws://localhost/v1/session") as ws,
+            local_serve(hub.websocket, os.path.join(tmp, "ws")),
+            local_connect(os.path.join(tmp, "ws"), uri="ws://localhost/v1/session") as ws,
         ):
             await _send(ws, "session.create", mode=mode, modes=["dry-run", "background", "drive"],
                         drive_consent=True)

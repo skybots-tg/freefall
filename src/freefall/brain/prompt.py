@@ -1,6 +1,8 @@
 """Planner prompt and per-turn context."""
 from __future__ import annotations
 
+import sys
+
 from ..types import Frame
 
 SYSTEM_PROMPT = """You are Freefall, an agent that operates a macOS computer for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
@@ -36,6 +38,28 @@ How to work:
 """
 
 
+# The same prompt for a Windows computer: Windows shortcuts and key names.
+# `win` is the Windows key (Start), `alt` is Alt, `ctrl` is Ctrl.
+WINDOWS_PROMPT = (
+    SYSTEM_PROMPT
+    .replace("operates a macOS computer", "operates a Windows computer")
+    .replace("(e.g. press cmd+l, press return, press cmd+shift+t)",
+             "(e.g. press ctrl+l, press enter, press ctrl+shift+t; win is the Windows key, alt is Alt)")
+    .replace(
+        "- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, "
+        "cmd+t opens a new tab, cmd+tab switches apps.",
+        "- Prefer keyboard shortcuts: press win, then type an app or file name and press enter to open it; "
+        "win+e opens File Explorer, ctrl+l focuses a browser address bar, ctrl+t opens a new tab, "
+        "alt+tab switches apps, win+d shows the desktop.")
+    .replace(
+        "- Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press "
+        "the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item "
+        "name, then press down and return.",
+        "- Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press "
+        "the item's shortcut (ctrl+o, ctrl+s), or press alt and then the underlined letters of the menu and item.")
+)
+
+
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
 
 POINT_PROMPT = """
@@ -62,7 +86,7 @@ def system_prompt(space: str = "pixels", *, pointer: bool = False, elements: boo
     coordinates, so it reads the same in every space.
     elements: add the element commands (only when this turn has a table).
     """
-    prompt = SYSTEM_PROMPT
+    prompt = WINDOWS_PROMPT if sys.platform == "win32" else SYSTEM_PROMPT
     if space == "norm1000":
         prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
     return prompt + (ELEMENT_PROMPT if elements else "") + (POINT_PROMPT if pointer else "")

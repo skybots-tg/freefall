@@ -12,6 +12,8 @@ from pathlib import Path
 from . import __version__
 from .config import Config, ConfigError, load_config, split_spec
 
+IS_WINDOWS = sys.platform == "win32"
+
 DEFAULT_PING_MODELS = {
     "openai": "openai:gpt-6-luna",
     "anthropic": "anthropic:claude-haiku-5-5",
@@ -69,7 +71,57 @@ def _vendor_has_key(cfg: Config, spec: str) -> bool:
 
 
 # ---------------------------------------------------------------------- doctor
+def _set_env_hint(env: str, windows: bool | None = None) -> str:
+    """How to set an env var in this platform's usual shell."""
+    return f'$env:{env}="..."' if (IS_WINDOWS if windows is None else windows) else f"export {env}=..."
+
+
+def _win_mic_status() -> str:
+    import winreg
+
+    base = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+    for sub in (base, base + r"\NonPackaged"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub) as k:
+                if winreg.QueryValueEx(k, "Value")[0] == "Deny":
+                    return "DENIED"
+        except OSError:
+            pass
+    try:
+        import sounddevice as sd
+
+        sd.query_devices(kind="input")
+        return "ok"
+    except ImportError:
+        return "no voice extra"
+    except Exception:
+        return "no input device"
+
+
+def _win_perm_checks() -> list[tuple[str, str, str]]:
+    """Windows has no per-app privacy switches for capture or input: check
+    that each piece works instead."""
+    from . import winapi
+
+    rows = []
+    try:
+        from .capture.backends import MSSBackend
+        from .capture.displays import pick_display
+
+        MSSBackend().grab(pick_display(0), 64)
+        rows.append(("Screen capture", "ok", "capture"))
+    except Exception as exc:
+        rows.append(("Screen capture", "ERROR", f"capture: {str(exc)[:80]}"))
+    rows.append(("Input hooks", "ok" if winapi.can_hook() else "MISSING", "user-input interrupt, Esc x2"))
+    rows.append(("Administrator", "yes" if winapi.is_elevated() else "no",
+                 "windows run as administrator take input only from an elevated terminal"))
+    rows.append(("Microphone", _win_mic_status(), "--voice"))
+    return rows
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
+    if IS_WINDOWS:
+        return _win_perm_checks()
     rows = []
     try:
         import Quartz as Q
@@ -230,6 +282,12 @@ def selected_key_report(cfg: Config, app_provider: str | None, app_key_saved: bo
         else:
             lines.append(f"Freefall.app uses {app_provider}; could not check the Keychain for {account}.")
     return lines
+WIN_FIXES = {
+    "Screen capture": "Freefall cannot capture the screen, so the model gets no frames. Unlock the screen and run "
+                      "from a normal desktop session (not a service, not a minimized Remote Desktop window).",
+    "Input hooks": "Esc twice (the stop key) and stop-on-touch do not work: Windows refused the low-level input "
+                   "hooks. Restart the terminal; if it persists, security software may be blocking them.",
+}
 PERM_PANES = {
     "Screen Recording": ("Privacy_ScreenCapture", "Screen & System Audio Recording",
                          "Freefall cannot see the screen, so the model gets no frames."),
@@ -245,15 +303,28 @@ PERM_PANES = {
 def _host_app() -> str:
     """Plain name of the app that owns this terminal's permissions."""
     term = os.environ.get("TERM_PROGRAM", "")
+    if IS_WINDOWS and not term:
+        return "Windows Terminal" if os.environ.get("WT_SESSION") else "your terminal app"
     return {"Apple_Terminal": "Terminal", "iTerm.app": "iTerm", "vscode": "Visual Studio Code (or Cursor)",
             "WezTerm": "WezTerm", "ghostty": "Ghostty", "WarpTerminal": "Warp"}.get(term, term or "your terminal app")
 
 
 def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local_up: set[str], cfg: Config,
-                 host_app: str = "your terminal app") -> list[str]:
+                 host_app: str = "your terminal app", windows: bool | None = None) -> list[str]:
     """Plain-word fixes for what `doctor` found. Empty list = nothing to fix."""
+    windows = IS_WINDOWS if windows is None else windows
     fixes: list[str] = []
     for name, status, _why in perms:
+        if name == "Microphone" and windows:
+            if status == "DENIED":
+                fixes.append("Microphone is blocked. Only needed for --voice. Turn on Settings > Privacy & security > "
+                             "Microphone > Microphone access and Let desktop apps access your microphone. "
+                             "Shortcut: start ms-settings:privacy-microphone")
+            continue
+        if name in WIN_FIXES:
+            if status != "ok":
+                fixes.append(WIN_FIXES[name])
+            continue
         if name == "Microphone":
             if status == "DENIED":
                 fixes.append(f"Microphone is blocked for {host_app}. Only needed for --voice. Turn it on in "
@@ -268,17 +339,19 @@ def doctor_fixes(perms: list[tuple[str, str, str]], key_vendors: set[str], local
     vendor, _ = split_spec(cfg.provider)
     usable = bool(key_vendors) or bool(local_up)
     if not usable:
+        app = ("" if windows else "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app "
+               "hands it only to the brain it starts, not to this terminal. ")
         fixes.append("No model is reachable: no API key in the environment and no local server running. Pick one: "
-                     "export OPENROUTER_API_KEY=... (one key, many models), or start Ollama (ollama serve). "
-                     "Using the app instead? Paste the key in Freefall.app > Settings > Models; the app hands it "
-                     "only to the brain it starts, not to this terminal. To try it with no model at all: "
+                     f"{_set_env_hint('OPENROUTER_API_KEY', windows)} "
+                     "(one key, many models), or start Ollama (ollama serve). "
+                     f"{app}To try it with no model at all: "
                      "freefall run --provider fake:demo --text hi")
     elif not _vendor_has_key(cfg, cfg.provider):
         env = KEY_ENV_FOR.get(vendor, f"the {vendor} key")
         alt = next((DEFAULT_PING_MODELS[v] for v in DEFAULT_PING_MODELS if v in key_vendors), None)
         hint = f", or use a model you have a key for: --provider {alt}" if alt else ""
-        fixes.append(f"The configured model {cfg.provider} needs {env}, which is not set. "
-                     f"Export {env}=...{hint}.")
+        how = f"Set it: {_set_env_hint(env, windows)}" if windows else f"Export {env}=..."
+        fixes.append(f"The configured model {cfg.provider} needs {env}, which is not set. {how}{hint}.")
     return fixes
 
 
@@ -356,6 +429,7 @@ def cmd_doctor(args) -> int:
         print(line)
     brain_up = _port_open("127.0.0.1", 8765)
     print("Brain on 127.0.0.1:8765: " + ("running" if brain_up else
+          "not running (start one with: freefall serve)" if IS_WINDOWS else
           "not running (Freefall.app starts one by itself; by hand: freefall serve)"))
     if args.ping:
         print("\nPing (tiny text request, a fraction of a cent each):")
@@ -383,7 +457,8 @@ def cmd_doctor(args) -> int:
 # ------------------------------------------------------------------------- run
 async def _run_async(args, cfg: Config) -> int:
     from .act.executor import Executor
-    from .act.quartz import DryRunBackend, QuartzBackend
+    from .act.quartz import DryRunBackend
+    from .act.win32 import live_backend
     from .brain import Brain, BrainConfig, Printer, timing_table
     from .capture.backends import make_backend
     from .capture.capturer import Capturer
@@ -428,10 +503,12 @@ async def _run_async(args, cfg: Config) -> int:
     )
     out(f"capture: {backend.name} display {display.display_id} {display.width_pt:.0f}x{display.height_pt:.0f} pt "
         f"@{display.scale:g}x, <= {cfg.max_edge} px, {cfg.fps:g} fps max, change-gated")
+    if cfg.exclude_bundle_ids and backend.name == "mss":
+        out("note: --exclude-app needs ScreenCaptureKit (macOS); this capture shows every app")
     capturer.start()
 
     killswitch = KillSwitch()
-    exec_backend = QuartzBackend() if live else DryRunBackend()
+    exec_backend = live_backend() if live else DryRunBackend()
     executor = Executor(exec_backend, clock, killswitch, live=live)
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
                       confirm=terminal_confirm, live=live)
@@ -461,7 +538,8 @@ async def _run_async(args, cfg: Config) -> int:
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:
-                out("refusing --live without the input tap (needs Input Monitoring). Use --no-tap to override.")
+                out("refusing --live without the input tap (" + ("low-level hooks failed" if IS_WINDOWS else
+                    "needs Input Monitoring") + "). Use --no-tap to override.")
                 capturer.stop()
                 return 2
         else:
@@ -574,7 +652,7 @@ def cmd_run(args) -> int:
             return 2
         cfg.dry_run = False
         if not args.yes_live:
-            print("LIVE mode moves your mouse and types on this Mac. Esc twice stops it.")
+            print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
             try:
                 answer = input("Type 'live' to continue: ")
             except EOFError:
@@ -650,6 +728,9 @@ def cmd_replay(args) -> int:
 # ----------------------------------------------------------------------- bench
 def cmd_bench(args) -> int:
     if args.target == "live":
+        if IS_WINDOWS:
+            print("bench live drives the macOS client and FixtureApp, so it runs on macOS only", file=sys.stderr)
+            return 2
         from .bench_live import bench_live
 
         cfg = _config_from_args(args)
@@ -685,7 +766,7 @@ def cmd_bench(args) -> int:
 
 # ------------------------------------------------------------------------ main
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="freefall", description="Voice-and-screen computer-use agent for macOS")
+    p = argparse.ArgumentParser(prog="freefall", description="Voice-and-screen computer-use agent for macOS and Windows")
     p.add_argument("--version", action="version", version=f"freefall {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -707,7 +788,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--stt", help="speech-to-text spec, e.g. openai:gpt-4o-mini-transcribe")
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
-    mode.add_argument("--live", action="store_true", help="inject real input with CGEvent")
+    mode.add_argument("--live", action="store_true", help="inject real input (CGEvent on macOS, SendInput on Windows)")
     r.add_argument("--yes-live", action="store_true", help="skip the interactive live-mode confirmation")
     r.add_argument("--max-turns", type=int)
     r.add_argument("--fps", type=float)
@@ -830,9 +911,10 @@ def cmd_serve(args):
     try:
         asyncio.run(serve(args.host, args.port, cfg))
     except OSError as exc:
-        if exc.errno == 48:  # EADDRINUSE on macOS
+        if exc.errno in (48, 98, 10048) or getattr(exc, "winerror", None) == 10048:  # EADDRINUSE
+            check = f"netstat -ano | findstr :{args.port}" if IS_WINDOWS else f"lsof -i :{args.port}"
             print(f"error: port {args.port} is already in use. Another brain may be running "
-                  f"(check with: lsof -i :{args.port}), or pass --port.", file=sys.stderr)
+                  f"(check with: {check}), or pass --port.", file=sys.stderr)
             return 2
         raise
     except KeyboardInterrupt:
@@ -845,6 +927,15 @@ def cmd_mcp(args):
 
 
 def main(argv: list[str] | None = None) -> int:
+    if IS_WINDOWS:
+        from . import winapi
+
+        winapi.ensure_dpi_aware()  # before any coordinate is read: clicks land on physical pixels
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(errors="replace")  # a cp1251 pipe must not crash on model text
+            except (AttributeError, ValueError):
+                pass
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)

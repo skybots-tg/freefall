@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
@@ -45,6 +46,20 @@ SAFE_COMBOS = [
     {"cmd", "space"}, {"cmd", "tab"}, {"cmd", "shift", "t"}, {"cmd", "r"}, {"cmd", "["}, {"cmd", "]"},
     {"cmd", "="}, {"cmd", "+"}, {"cmd", "-"}, {"shift", "tab"}, {"cmd", "shift", "tab"}, {"control", "tab"},
 ]
+if sys.platform == "win32":
+    # Windows: `cmd` is the Windows key, `option` is Alt, `control` is Ctrl.
+    CONFIRM_COMBOS += [
+        {"option", "f4"},  # close the app
+        {"shift", "delete"},  # delete for good, skipping the Recycle Bin
+        {"control", "shift", "escape"},  # Task Manager
+        {"cmd", "l"},  # lock the computer
+    ]
+    SAFE_COMBOS = [c for c in SAFE_COMBOS if c != {"cmd", "l"}] + [
+        {"control", "l"}, {"control", "t"}, {"control", "f"}, {"control", "c"}, {"control", "a"}, {"control", "z"},
+        {"option", "tab"}, {"option", "shift", "tab"}, {"control", "shift", "t"}, {"control", "r"},
+        {"control", "="}, {"control", "+"}, {"control", "-"}, {"control", "shift", "tab"}, {"cmd"}, {"cmd", "e"},
+        {"cmd", "d"}, {"option", "left"}, {"option", "right"}, {"f5"},
+    ]
 CHECK_VERBS = {"click", "double", "drag", "type", "press", "el_press", "el_type"}
 # Element commands are gated like the pixel commands they replace: `press #N`
 # like a click (always risk-checked, with the element's role and name in the

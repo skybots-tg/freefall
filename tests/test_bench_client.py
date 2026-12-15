@@ -2,9 +2,13 @@
 import asyncio
 from pathlib import Path
 
+import sys
+
 import pytest
 
 from freefall.bench_live import Bench
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="bench live drives the macOS client and FixtureApp")
 from freefall.config import Config
 
 

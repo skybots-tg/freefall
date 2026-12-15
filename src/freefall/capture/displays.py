@@ -1,7 +1,16 @@
-"""Display enumeration and cursor position via Quartz (macOS only)."""
+"""Display enumeration and cursor position: Quartz on macOS, Win32 on Windows.
+
+On Windows the process is per-monitor DPI aware and every value is in
+physical pixels of the virtual desktop, which Freefall uses as its points
+(scale 1), so capture (mss) and injection (SendInput) agree exactly.
+"""
 from __future__ import annotations
 
+import sys
+
 from ..types import DisplayGeometry
+
+IS_WINDOWS = sys.platform == "win32"
 
 
 def _quartz():
@@ -10,7 +19,23 @@ def _quartz():
     return Quartz
 
 
+def _win_list_displays() -> list[DisplayGeometry]:
+    from .. import winapi
+
+    out = [
+        DisplayGeometry(
+            display_id=m["id"], x=float(m["x"]), y=float(m["y"]),
+            width_pt=float(m["width"]), height_pt=float(m["height"]), scale=1.0, is_main=m["primary"],
+        )
+        for m in winapi.monitors()
+    ]
+    out.sort(key=lambda d: (not d.is_main, d.x, d.y))
+    return out
+
+
 def list_displays() -> list[DisplayGeometry]:
+    if IS_WINDOWS:
+        return _win_list_displays()
     Q = _quartz()
     err, ids, count = Q.CGGetActiveDisplayList(16, None, None)
     if err:
@@ -39,6 +64,11 @@ def list_displays() -> list[DisplayGeometry]:
 
 
 def cursor_position() -> tuple[float, float]:
+    if IS_WINDOWS:
+        from .. import winapi
+
+        x, y = winapi.cursor_pos()
+        return float(x), float(y)
     Q = _quartz()
     p = Q.CGEventGetLocation(Q.CGEventCreate(None))
     return float(p.x), float(p.y)

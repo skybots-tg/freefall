@@ -4,12 +4,13 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from io import BytesIO
+import os
 from tempfile import TemporaryDirectory
+
+from _local_ws import SOCK_DIR, local_connect, local_serve
 
 import pytest
 from PIL import Image
-from websockets.asyncio.server import unix_serve
-from websockets.asyncio.client import unix_connect
 from mcp.shared.memory import create_connected_server_and_client_session
 
 from freefall.config import Config
@@ -46,11 +47,11 @@ async def until(ws, kind, **fields):
 @asynccontextmanager
 async def client(mode="dry-run"):
     hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        path = tmp + "/ws"
+    with TemporaryDirectory(dir=SOCK_DIR) as tmp:
+        path = os.path.join(tmp, "ws")
         async with (
-            unix_serve(hub.websocket, path),
-            unix_connect(path, uri="ws://localhost/v1/session") as ws,
+            local_serve(hub.websocket, path),
+            local_connect(path, uri="ws://localhost/v1/session") as ws,
         ):
             await send(
                 ws,
@@ -271,7 +272,7 @@ def test_brain_rejects_browser_origins_and_bad_handshakes(monkeypatch):
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-    with TemporaryDirectory(dir="/tmp") as directory:
+    with TemporaryDirectory(dir=SOCK_DIR) as directory:
         asyncio.run(run())
 
 
@@ -387,7 +388,10 @@ def test_fallback_starts_capture_and_simulates(monkeypatch, tmp_path):
     from freefall.types import DisplayGeometry, Frame
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("freefall.mcp.socket_path", lambda _: "unused")
+    async def no_brain(_port):
+        raise FileNotFoundError("no brain running")
+
+    monkeypatch.setattr("freefall.mcp.open_control", no_brain)
     monkeypatch.setattr(
         "freefall.mcp.load_config", lambda: Config(provider="fake", decider="fake")
     )

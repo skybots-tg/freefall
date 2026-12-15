@@ -3,11 +3,14 @@ small chunks with optional delays, like a real model."""
 from __future__ import annotations
 
 import asyncio
+import sys
 from typing import AsyncIterator, Sequence
 
 from .base import Frame, Message, StreamTiming, ToolSpec
 
 DEFAULT_SCRIPT = 'press cmd+space\ntype "Safari"\npress return\nwait 500\ndone "opened Safari (scripted)"\n'
+if sys.platform == "win32":  # Win+Space switches the keyboard layout; Win alone opens Start
+    DEFAULT_SCRIPT = 'press win\ntype "Notepad"\npress enter\nwait 500\ndone "opened Notepad (scripted)"\n'
 # `fake:demo`: the app's first-run dry run. No key, no network, and in dry-run
 # mode the client only plans these events and draws the Drop.
 DEMO_SCRIPT = (

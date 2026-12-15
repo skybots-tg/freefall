@@ -10,6 +10,7 @@
   <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6" alt="Windows 10 or 11">
 </p>
 
 <p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
@@ -38,6 +39,40 @@ Terminal only, no app:
 make demo                     # scripted dry run, no key needed
 make doctor                   # what is missing, and how to fix it, in plain words
 ```
+
+## Windows
+
+Freefall runs on Windows 10 and 11 from the terminal: `freefall run` (dry-run and live), `freefall doctor`, `freefall mcp`, `freefall serve`, `freefall replay` and `freefall bench`. The menu-bar app is macOS only. You need Python 3.11+ (`winget install Python.Python.3.13`).
+
+```powershell
+git clone https://github.com/walidboulanouar/freefall; cd freefall
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1   # .venv + pinned deps, then doctor
+.venv\Scripts\Activate.ps1
+freefall run --provider fake:demo --decider local --text "show me a dry run"
+```
+
+Real model, dry run first, then live (PowerShell sets keys with `$env:`):
+
+```powershell
+$env:OPENROUTER_API_KEY = "..."
+freefall run --dry-run --text "open Notepad and type hello" --provider openrouter:anthropic/claude-haiku-5.5
+freefall run --live    --text "open Notepad and type hello" --provider openrouter:anthropic/claude-haiku-5.5
+```
+
+How it maps to Windows:
+
+| | macOS | Windows |
+|---|---|---|
+| Screen | ScreenCaptureKit | GDI via `mss`, whole factors reduced first (about 40 ms for a 2560x1440 frame) |
+| Input | CGEvent | `SendInput`: absolute moves on the virtual desktop, Unicode text, virtual keys |
+| Esc twice, stop on touch | listen-only CGEvent tap | low-level keyboard and mouse hooks (no permission needed) |
+| Coordinates | points | physical pixels: the process is per-monitor DPI aware, so 125% and 150% scaling are handled |
+| Keys | `cmd`, `option`, `control` | `cmd` (or `win`) is the Windows key, `option` (or `alt`) is Alt, `ctrl` is Ctrl |
+| MCP control channel | unix socket in `~/.freefall` | loopback port with a random token in `~/.freefall\control-<port>.json` |
+
+The planner is told it drives Windows (Start with `win`, `ctrl+l`, `alt+tab`, menus by `alt`), and the safety gate also asks before `alt+f4`, `shift+delete`, `ctrl+shift+esc` and `win+l`. Windows does not let a normal process type into windows run as administrator, or into UAC and the lock screen: run the terminal as administrator only if the target app needs it. `--exclude-app` needs ScreenCaptureKit and is ignored on Windows. Accessibility element tables (the macOS app's `press #N`) are not available yet; the agent works from pixels.
+
+Tests: `python -m pytest`. A live test types into a small Tk window with the real mouse and keyboard; run it on an idle desktop with `$env:FREEFALL_INPUT_TESTS = "1"; python -m pytest tests\test_windows.py`.
 
 ## How it works
 

@@ -1,5 +1,6 @@
 # Every push and pull request: one-command install on a clean Mac, Python
-# tests, Swift tests and build, and a secret scan. Actions are pinned by commit.
+# tests, Swift tests and build, Python tests on Windows, and a secret scan.
+# Actions are pinned by commit.
 name: CI
 
 on:
@@ -41,6 +42,25 @@ jobs:
         run: swift build
       - name: Doctor runs
         run: make doctor
+
+  windows:
+    name: Python tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install (scripts/install.ps1 without the microphone extra)
+        shell: pwsh
+        run: ./scripts/install.ps1 -NoVoice
+      - name: Python tests
+        shell: pwsh
+        run: .venv/Scripts/python -m pytest -p no:cacheprovider
+      - name: Scripted dry run
+        shell: pwsh
+        run: .venv/Scripts/freefall run --provider fake:demo --decider local --text "show me a dry run"
 
   secrets:
     name: Secret scan (gitleaks)

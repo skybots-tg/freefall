@@ -3,10 +3,12 @@
 - ScreenCaptureKit (macOS 14+): SCScreenshotManager with an SCContentFilter
   that can exclude apps by bundle id. The GPU scales to the target size, so a
   5K display costs about the same as a 1280 px one.
-- mss: portable fallback (CGWindowListCreateImage on macOS). Scales on CPU.
+- mss: portable fallback (CGWindowListCreateImage on macOS, GDI BitBlt on
+  Windows, where it is the only backend). Scales on CPU.
 """
 from __future__ import annotations
 
+import sys
 import threading
 import time
 
@@ -112,7 +114,17 @@ class MSSBackend:
     def __init__(self) -> None:
         import mss
 
-        self._mss = mss.mss()
+        self._factory = getattr(mss, "MSS", None) or mss.mss  # mss.mss is deprecated in mss 10
+        self._local = threading.local()
+        self._local.mss = self._factory()  # fail here, not in the capture thread
+
+    def _mss(self):
+        # One mss instance per thread: GDI device contexts belong to the
+        # thread that made them, and the capture loop runs on its own thread.
+        inst = getattr(self._local, "mss", None)
+        if inst is None:
+            inst = self._local.mss = self._factory()
+        return inst
 
     def grab(self, display: DisplayGeometry, max_edge: int) -> Image.Image:
         region = {
@@ -121,13 +133,21 @@ class MSSBackend:
             "width": int(display.width_pt),
             "height": int(display.height_pt),
         }
-        shot = self._mss.grab(region)
+        shot = self._mss().grab(region)
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        w, h = fit_size(img.width, img.height, max_edge)
+        k = min(img.width // w, img.height // h)
+        if k >= 2:
+            # Whole-factor box reduce first: about 2x faster than one bilinear
+            # resize of the full frame, and it aliases less.
+            img = img.reduce(k)
         return downscale(img, max_edge)
 
 
 def make_backend(prefer: str = "auto", exclude_bundle_ids: list[str] | None = None):
     errors = []
+    if sys.platform == "win32" and prefer == "auto":
+        prefer = "mss"  # ScreenCaptureKit is macOS only
     if prefer in ("auto", "sck", "screencapturekit"):
         try:
             return SCKBackend(exclude_bundle_ids)
