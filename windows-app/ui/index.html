@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Freefall</title>
+  <link rel="stylesheet" href="app.css">
+  <script src="i18n.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <linearGradient id="g-drop" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#FFB18A"/>
+        <stop offset=".55" stop-color="#FF7A45"/>
+        <stop offset="1" stop-color="#EE4A24"/>
+      </linearGradient>
+      <symbol id="i-drop" viewBox="0 0 100 100">
+        <path d="M6 6 L73.6 32.2 A32 32 0 1 1 32.2 73.6 Z" fill="url(#g-drop)"/>
+        <ellipse cx="47" cy="45" rx="11" ry="6.5" transform="rotate(-45 47 45)" fill="#fff" opacity=".38"/>
+      </symbol>
+      <symbol id="i-gear" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4 1a7.7 7.7 0 0 0-2.6-1.5L14 2.5h-4l-.4 2.5A7.7 7.7 0 0 0 7 6.5l-2.4-1-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-1a7.7 7.7 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.7 7.7 0 0 0 2.6-1.5l2.4 1 2-3.4Z"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></g></symbol>
+      <symbol id="i-pin" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" d="M9 3.5h6l-1 5 3.5 3.5h-11L10 8.5Zm3 8.5v8.5"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+      <symbol id="i-back" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M15 5l-7 7 7 7"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" d="m6 12.5 4 4 8-9"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M7 7l10 10M17 7 7 17"/></symbol>
+      <symbol id="i-bolt" viewBox="0 0 24 24"><path fill="currentColor" d="M13.2 2 4.8 13.4h5.6L9.6 22l8.6-11.6h-5.6Z"/></symbol>
+      <symbol id="i-eye" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></g></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M12 3 4.5 6v5.5c0 4.6 3.1 8.3 7.5 9.5 4.4-1.2 7.5-4.9 7.5-9.5V6Z"/></symbol>
+    </defs>
+  </svg>
+
+  <div class="shell" id="shell" data-view="home">
+    <div class="aurora" aria-hidden="true"></div>
+
+    <header class="top" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>
+        <svg class="logo"><use href="#i-drop"/></svg>
+        <span data-tauri-drag-region>Freefall</span>
+      </div>
+      <div class="status" id="status" data-state="idle"><i></i><span id="status-text" data-i18n="status.idle"></span></div>
+      <div class="top-actions">
+        <button class="icon" id="btn-history" data-i18n-title="btn.history"><svg><use href="#i-clock"/></svg></button>
+        <button class="icon" id="btn-settings" data-i18n-title="btn.settings"><svg><use href="#i-gear"/></svg></button>
+        <button class="icon" id="btn-pin" data-i18n-title="btn.pin" aria-pressed="false"><svg><use href="#i-pin"/></svg></button>
+      </div>
+    </header>
+
+    <main>
+      <!-- Home: ask, pick a mode, watch the steps -->
+      <section class="view view-home">
+        <div class="banner" id="banner" hidden>
+          <span id="banner-text"></span>
+          <button class="link" id="banner-btn" data-i18n="banner.open"></button>
+        </div>
+
+        <div class="composer" id="composer">
+          <textarea id="task" rows="2" spellcheck="false" data-i18n-placeholder="placeholder.task"></textarea>
+          <div class="composer-bar">
+            <span class="chip kbd" id="hotkey-chip"></span>
+            <button class="chip model" id="model-chip" data-i18n-title="settings.model"></button>
+            <button class="run" id="btn-run" data-i18n-title="btn.run" disabled><svg><use href="#i-arrow"/></svg><span class="spin"></span></button>
+          </div>
+        </div>
+
+        <div class="modes" id="modes" role="tablist">
+          <span class="glider"></span>
+          <button role="tab" data-mode="dry" aria-selected="true"><svg><use href="#i-eye"/></svg><span data-i18n="mode.dry"></span></button>
+          <button role="tab" data-mode="live" aria-selected="false"><svg><use href="#i-bolt"/></svg><span data-i18n="mode.live"></span></button>
+        </div>
+        <p class="mode-hint" id="mode-hint"></p>
+
+        <div class="empty" id="empty">
+          <div class="orb"><svg><use href="#i-drop"/></svg></div>
+          <h2 data-i18n="empty.title"></h2>
+          <p data-i18n="empty.sub"></p>
+          <div class="examples">
+            <button class="example" data-i18n="ex.1"></button>
+            <button class="example" data-i18n="ex.2"></button>
+            <button class="example" data-i18n="ex.3"></button>
+          </div>
+        </div>
+
+        <div class="now" id="now" hidden>
+          <div class="now-head">
+            <div class="now-title" id="now-title"></div>
+            <span class="mono timer" id="now-timer">0:00</span>
+            <button class="stop" id="btn-stop"><i></i><span data-i18n="btn.stop"></span></button>
+          </div>
+          <div class="say" id="say" hidden></div>
+          <ol class="steps" id="steps"></ol>
+          <div class="result" id="result" hidden></div>
+          <div class="now-foot">
+            <div class="chips" id="chips"></div>
+            <button class="link" id="btn-log" data-i18n="btn.log"></button>
+          </div>
+          <pre class="log" id="log" hidden></pre>
+        </div>
+      </section>
+
+      <!-- History -->
+      <section class="view view-history">
+        <div class="view-head">
+          <button class="icon" data-back data-i18n-title="btn.back"><svg><use href="#i-back"/></svg></button>
+          <h3 data-i18n="history.title"></h3>
+          <button class="link" id="btn-clear-history" data-i18n="btn.clear"></button>
+        </div>
+        <ul class="history" id="history"></ul>
+        <p class="muted center" id="history-empty" data-i18n="history.empty" hidden></p>
+      </section>
+
+      <!-- Settings -->
+      <section class="view view-settings">
+        <div class="view-head">
+          <button class="icon" data-back data-i18n-title="btn.back"><svg><use href="#i-back"/></svg></button>
+          <h3 data-i18n="settings.title"></h3>
+          <span class="saved" id="saved" data-i18n="settings.saved"></span>
+        </div>
+        <div class="scroll">
+          <div class="group">
+            <h4 data-i18n="settings.model"></h4>
+            <p class="note" data-i18n="settings.model.note"></p>
+            <div class="models" id="models"></div>
+            <input class="field" id="provider-custom" spellcheck="false" data-i18n-placeholder="settings.custom" hidden>
+            <label class="lbl" id="compat-row" hidden><span data-i18n="settings.compat"></span>
+              <input class="field" id="compat-url" spellcheck="false" placeholder="https://example.com/v1"></label>
+          </div>
+
+          <div class="group">
+            <h4 data-i18n="settings.keys"></h4>
+            <p class="note" data-i18n="settings.keys.note"></p>
+            <div class="keys" id="keys"></div>
+          </div>
+
+          <div class="group">
+            <h4><svg class="h-ico"><use href="#i-shield"/></svg><span data-i18n="settings.safety"></span></h4>
+            <label class="lbl"><span data-i18n="settings.decider"></span>
+              <select class="field" id="decider">
+                <option value="local" data-i18n="settings.decider.local"></option>
+                <option value="openai:gpt-6-luna" data-i18n="settings.decider.luna"></option>
+              </select></label>
+            <label class="lbl row"><span data-i18n="settings.turns"></span>
+              <input class="field num" id="max-turns" type="number" min="1" max="40"></label>
+          </div>
+
+          <div class="group">
+            <h4 data-i18n="settings.app"></h4>
+            <label class="lbl row"><span data-i18n="settings.hotkey"></span>
+              <input class="field hk" id="hotkey" spellcheck="false"></label>
+            <label class="lbl row"><span data-i18n="settings.lang"></span>
+              <select class="field" id="lang">
+                <option value="auto" data-i18n="settings.lang.auto"></option>
+                <option value="ru">Русский</option>
+                <option value="en">English</option>
+              </select></label>
+            <label class="lbl"><span data-i18n="settings.path"></span>
+              <input class="field" id="ff-path" spellcheck="false"></label>
+            <div class="actions">
+              <button class="btn" id="btn-doctor" data-i18n="btn.check"></button>
+              <button class="btn ghost danger" id="btn-quit" data-i18n="btn.quit"></button>
+            </div>
+            <pre class="log doctor" id="doctor" hidden></pre>
+          </div>
+          <p class="muted center version">Freefall for Windows · 0.1.0</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- A risky step waits for the user -->
+    <div class="modal" id="confirm-modal" hidden>
+      <div class="sheet">
+        <div class="sheet-icon warn"><svg><use href="#i-shield"/></svg></div>
+        <h3 data-i18n="confirm.title"></h3>
+        <p class="cmd" id="confirm-cmd"></p>
+        <p class="muted" id="confirm-reason"></p>
+        <div class="sheet-actions">
+          <button class="btn ghost" id="confirm-deny" data-i18n="confirm.deny"></button>
+          <button class="btn primary" id="confirm-allow" data-i18n="confirm.allow"></button>
+        </div>
+        <p class="countdown"><span data-i18n="confirm.auto"></span> <b id="confirm-left">60</b> <span data-i18n="time.s"></span></p>
+      </div>
+    </div>
+
+    <!-- First Live run -->
+    <div class="modal" id="live-modal" hidden>
+      <div class="sheet">
+        <div class="sheet-icon live"><svg><use href="#i-bolt"/></svg></div>
+        <h3 data-i18n="live.title"></h3>
+        <p data-i18n="live.body"></p>
+        <div class="sheet-actions">
+          <button class="btn ghost" id="live-cancel" data-i18n="live.cancel"></button>
+          <button class="btn primary live" id="live-ok" data-i18n="live.ok"></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status"></div>
+  </div>
+</body>
+</html>

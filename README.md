@@ -42,7 +42,7 @@ make doctor                   # what is missing, and how to fix it, in plain wor
 
 ## Windows
 
-Freefall runs on Windows 10 and 11 from the terminal: `freefall run` (dry-run and live), `freefall doctor`, `freefall mcp`, `freefall serve`, `freefall replay` and `freefall bench`. The menu-bar app is macOS only. You need Python 3.11+ (`winget install Python.Python.3.13`).
+Freefall runs on Windows 10 and 11 from the terminal: `freefall run` (dry-run and live), `freefall doctor`, `freefall mcp`, `freefall serve`, `freefall replay` and `freefall bench`. The menu-bar app is macOS only; Windows has its own tray app ([below](#windows-tray-app)). You need Python 3.11+ (`winget install Python.Python.3.13`).
 
 ```powershell
 git clone https://github.com/walidboulanouar/freefall; cd freefall
@@ -73,6 +73,29 @@ How it maps to Windows:
 The planner is told it drives Windows (Start with `win`, `ctrl+l`, `alt+tab`, menus by `alt`), and the safety gate also asks before `alt+f4`, `shift+delete`, `ctrl+shift+esc` and `win+l`. Windows does not let a normal process type into windows run as administrator, or into UAC and the lock screen: run the terminal as administrator only if the target app needs it. `--exclude-app` needs ScreenCaptureKit and is ignored on Windows. Accessibility element tables (the macOS app's `press #N`) are not available yet; the agent works from pixels.
 
 Tests: `python -m pytest`. A live test types into a small Tk window with the real mouse and keyboard; run it on an idle desktop with `$env:FREEFALL_INPUT_TESTS = "1"; python -m pytest tests\test_windows.py`.
+
+### Windows tray app
+
+`windows-app/` is a small tray app built with Tauri 2 (Rust and WebView2: a 3.5 MB exe, a 1.3 MB installer). It starts the same `freefall` brain with `--events`, lists every step as it happens and draws a droplet that flies to each click on screen.
+
+- Open it from the tray icon or with Ctrl+Alt+F, type a task, press Enter.
+- Dry run by default: the model plans and nothing is pressed. Live asks once, then hides the panel while the agent works; Esc twice stops it.
+- Risky steps stop for an answer in the panel; no answer in 60 seconds means no.
+- API keys live in Windows Credential Manager (`Freefall/<ENV>`) and the panel shows only their last 4 characters. Keys already set in the environment work too.
+- The panel and the overlay are excluded from screen capture, so the model never sees them. The overlay lets clicks through and never takes focus; it exists only while a task runs.
+- History, tokens and an estimated cost per task, a model picker and Russian or English.
+
+Build it (Rust, Node 18+, and WebView2, which Windows 11 ships with):
+
+```powershell
+cd windows-app
+npm install
+npx tauri build      # installer: src-tauri\target\release\bundle\nsis\Freefall_<version>_x64-setup.exe
+```
+
+The app looks for `freefall.exe` at the path set in Settings, in `FREEFALL_BIN`, in a `.venv` next to or above the app, then on PATH. `freefall-desktop.exe --task "..."` opens the panel and dry-runs the task. `FREEFALL_SHOW_IN_CAPTURE=1` makes the windows visible to screenshots for demos (the model then sees them too).
+
+`freefall run --events` is the protocol between the two: JSON lines on stdout (`ready`, `turn`, `cmd`, `action` with screen points, `say`, `confirm_request`, `turn_done`, `result` with tokens and cost), the human log on stderr, and `{"type":"stop"}` or `{"type":"confirm","id":N,"ok":true}` on stdin. Closing stdin stops the run.
 
 ## How it works
 

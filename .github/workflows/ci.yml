@@ -62,6 +62,19 @@ jobs:
         shell: pwsh
         run: .venv/Scripts/freefall run --provider fake:demo --decider local --text "show me a dry run"
 
+  windows-app:
+    name: Windows tray app (Tauri)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: UI scripts parse
+        shell: pwsh
+        run: Get-ChildItem windows-app/ui/*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE) { exit 1 } }
+      - name: Cargo check
+        working-directory: windows-app/src-tauri
+        run: cargo check --locked
+
   secrets:
     name: Secret scan (gitleaks)
     runs-on: macos-latest
