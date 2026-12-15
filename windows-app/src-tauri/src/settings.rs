@@ -36,7 +36,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            provider: "openrouter:google/gemini-3.1-flash-lite".into(),
+            provider: "openrouter:anthropic/claude-haiku-5.5".into(),
             decider: "local".into(),
             max_turns: 8,
             live_ack: false,
@@ -96,7 +96,7 @@ pub fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, Str
     s.freefall_path = s.freefall_path.trim().trim_matches('"').to_string();
     s.max_turns = s.max_turns.clamp(1, 40);
     if !s.provider.contains(':') {
-        return Err("the model is written as vendor:model, for example openrouter:google/gemini-3.1-flash-lite".into());
+        return Err("the model is written as vendor:model, for example openrouter:anthropic/claude-haiku-5.5".into());
     }
     if s.hotkey.trim().is_empty() {
         s.hotkey = DEFAULT_HOTKEY.into();
