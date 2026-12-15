@@ -475,11 +475,28 @@ async def _run_async(args, cfg: Config) -> int:
 
     live = bool(args.live)
     clock = SessionClock()
-    out = Printer(clock)
+    events = control = None
+    if getattr(args, "events", False):
+        from .events import AppControl, EventPrinter, EventStream
+
+        events = EventStream(clock)
+        out = EventPrinter(clock, events)
+    else:
+        out = Printer(clock)
     tele = Telemetry(cfg.runs_dir, clock)
+    if events:
+        tele.mirror = events.write
     out(f"freefall {__version__} | mode={'LIVE' if live else 'dry-run (nothing is injected)'} | session {tele.session_id}")
 
-    provider = get_provider(cfg.provider, cfg)
+    try:
+        provider = get_provider(cfg.provider, cfg)
+    except Exception as exc:
+        out(f"provider {cfg.provider} unavailable: {exc}")
+        if events:
+            events.emit("result", status="error", summary="", turns=0, commands=0, error=str(exc),
+                        tokens_in=0, tokens_out=0, cost_usd=None, log=str(tele.path))
+        tele.close()
+        return 2
     decider_spec = cfg.decider
     if not _vendor_has_key(cfg, decider_spec):
         out(f"decider {decider_spec}: key missing, using offline 'local' decider")
@@ -494,6 +511,9 @@ async def _run_async(args, cfg: Config) -> int:
         backend = make_backend(args.capture_backend, cfg.exclude_bundle_ids)
     except Exception as exc:
         out(f"capture unavailable: {exc}")
+        if events:
+            events.emit("result", status="error", summary="", turns=0, commands=0, error=f"capture unavailable: {exc}",
+                        tokens_in=0, tokens_out=0, cost_usd=None, log=str(tele.path))
         tele.close()
         return 2
     ring = FrameRing(cfg.ring_size)
@@ -510,8 +530,14 @@ async def _run_async(args, cfg: Config) -> int:
     killswitch = KillSwitch()
     exec_backend = live_backend() if live else DryRunBackend()
     executor = Executor(exec_backend, clock, killswitch, live=live)
+    confirm = terminal_confirm
+    if events:
+        control = AppControl(events, on_stop=killswitch.trigger).start()
+        confirm = control.confirm
+        events.emit("ready", pid=os.getpid(), live=live, provider=provider.name, display=display.display_id,
+                    session=tele.session_id)
     gate = SafetyGate(decider, threshold=cfg.risk_threshold, timeout_s=cfg.risk_timeout_s, mode=cfg.risk_check,
-                      confirm=terminal_confirm, live=live)
+                      confirm=confirm, live=live)
     tasks = TaskStore(Path(cfg.data_dir) / "tasks.sqlite", session=tele.session_id)
     from .act.ax import element_chain
 
@@ -532,7 +558,7 @@ async def _run_async(args, cfg: Config) -> int:
         monitor = UserInputMonitor(
             killswitch,
             on_user_input=(lambda kind: brain.interrupt(f"user {kind}")) if live else None,
-            on_kill=lambda: out("KILL SWITCH: Esc x2, stopping"),
+            on_kill=lambda: out(f"KILL SWITCH: {killswitch.reason or 'Esc x2'}, stopping"),
         ).start()
         brain.user_idle = monitor.idle_for
         if monitor.error:
@@ -582,13 +608,24 @@ async def _run_async(args, cfg: Config) -> int:
     else:
         out(f"result: {result.status} after {result.turns} turn(s), {result.commands} command(s)"
             + (f": {result.summary}" if result.summary else "") + (f" [{result.error}]" if result.error else ""))
-    print("\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
-          "disp=dispatch app=app response fb=feedback")
-    print(timing_table(result.timings))
+    if killswitch.stopped and killswitch.reason:
+        out(f"stopped: {killswitch.reason}")
+    report = out.raw
+    report("\nPer-action clocks (ms): obs=observation net=transport inf=inference line=writing the line "
+           "disp=dispatch app=app response fb=feedback")
+    report(timing_table(result.timings))
     cs = capturer.stats
-    print(f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
-          f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else ""))
-    print(f"log: {tele.path}")
+    report(f"\ncapture: {cs['grabs']} grabs, {cs['kept']} kept by change gate, last grab {cs['grab_ms']} ms, "
+           f"encode {cs['encode_ms']} ms" + (f", errors {cs['errors']} ({capturer.last_error})" if cs["errors"] else ""))
+    report(f"log: {tele.path}")
+    if events:
+        from .events import estimate_usd
+
+        status = "stopped" if killswitch.stopped and result.status not in {"done"} else result.status
+        events.emit("result", status=status, summary=result.summary, turns=result.turns, commands=result.commands,
+                    error=result.error or (killswitch.reason if killswitch.stopped else None),
+                    tokens_in=events.tokens_in, tokens_out=events.tokens_out,
+                    cost_usd=estimate_usd(cfg.provider, events.tokens_in, events.tokens_out), log=str(tele.path))
     tele.close()
     tasks.close()
     ok = {"done", "max_turns"} | ({"unverified"} if not live else set())  # dry-run cannot verify
@@ -651,6 +688,10 @@ def cmd_run(args) -> int:
                   "so it runs in dry-run only. Pick a real model for --live.")
             return 2
         cfg.dry_run = False
+        if args.events and not args.yes_live:
+            print("refusing --live --events without --yes-live: stdin is the app's control channel, "
+                  "so the app asks for the live confirmation itself", file=sys.stderr)
+            return 2
         if not args.yes_live:
             print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
             try:
@@ -795,6 +836,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--runs-dir")
     r.add_argument("--no-tap", action="store_true", help="do not install the listen-only input tap")
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
+    r.add_argument("--events", action="store_true",
+                   help="for apps: JSON events on stdout, log on stderr, control messages on stdin")
     r.set_defaults(func=cmd_run)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")

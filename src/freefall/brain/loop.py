@@ -26,6 +26,7 @@ from ..providers.base import Message, Provider
 from ..safety.gate import SafetyGate, Verdict
 from ..safety.killswitch import KillSwitch
 from ..tasks import TaskStore
+from ..events import event_points
 from ..telemetry import Telemetry
 from ..types import Frame
 from .prompt import build_context, system_prompt
@@ -240,6 +241,8 @@ class Brain:
     async def _dispatch(self, cmd: Command, timing: ActionTiming, frame: Frame, assessment: asyncio.Task | None = None) -> None:
         if self.killswitch.stopped or self.interrupted.is_set():
             self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
+            self._log("action", turn=timing.turn, index=timing.index, command=cmd.raw, verdict="skipped",
+                      status="interrupted", points=[])
             if assessment is not None:
                 assessment.cancel()
             return
@@ -254,6 +257,7 @@ class Brain:
             self._task_cmd(cmd)
         elif cmd.verb == "say":
             self.print(f'say: "{cmd.args["text"]}"')
+            self._log("say", text=cmd.args["text"])
         elif cmd.verb == "inspect":
             self._inspect(cmd, frame)
         elif cmd.verb == "done":
@@ -272,6 +276,8 @@ class Brain:
             timing.dispatched_t = self.clock.now()
             self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
+            self._log("action", turn=timing.turn, index=timing.index, command=cmd.raw, verdict="deny",
+                      status=verdict.reason, points=[])
             self._finish_timing(timing)
             return
         res = await self.executor.execute(cmd, frame)
@@ -285,6 +291,8 @@ class Brain:
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
         self._report(cmd, res.events, verdict, timing)
+        self._log("action", turn=timing.turn, index=timing.index, command=cmd.raw, verdict=verdict.action,
+                  status=status, points=event_points(res.events))
         if res.error:
             timing.extra["error"] = res.error
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
@@ -511,6 +519,7 @@ class Brain:
                     line_done_t=now,
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
+                self._log("cmd", turn=turn, index=n_cmds, raw=p.raw)
                 context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context))
                 assessments.append(assessment)

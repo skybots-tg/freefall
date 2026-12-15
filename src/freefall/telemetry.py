@@ -23,6 +23,7 @@ class Telemetry:
         self.enabled = enabled
         self.path: Path | None = None
         self._fh = None
+        self.mirror = None  # optional callable(record): `freefall run --events` streams every event
         if enabled:
             d = Path(runs_dir)
             d.mkdir(parents=True, exist_ok=True)
@@ -30,11 +31,14 @@ class Telemetry:
             self._fh = self.path.open("a", encoding="utf-8")
 
     def event(self, type_: str, **fields: Any) -> None:
-        if not self._fh:
+        if not self._fh and self.mirror is None:
             return
         rec = {"t": round(self.clock.now(), 4), "type": type_, **fields}
-        self._fh.write(json.dumps(rec, default=str) + "\n")
-        self._fh.flush()
+        if self.mirror is not None:
+            self.mirror(rec)
+        if self._fh:
+            self._fh.write(json.dumps(rec, default=str) + "\n")
+            self._fh.flush()
 
     def close(self) -> None:
         if self._fh:
