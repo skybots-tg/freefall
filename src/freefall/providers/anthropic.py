@@ -8,6 +8,18 @@ from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
 API_VERSION = "2023-06-01"
 
+# Freefall asks for a few short command lines per turn, so thinking only adds
+# seconds: Haiku 5.5 thinks by default and on some turns spent the whole token
+# budget on it and wrote nothing. Each model gets the fastest setting it accepts:
+# thinking off where it can be turned off, low effort where it cannot.
+FAST: dict[str, dict] = {
+    "claude-haiku-5-5": {"thinking": {"type": "disabled"}},
+    "claude-sonnet-5-5": {"thinking": {"type": "between_tools"}},
+    "claude-sonnet-5": {"thinking": {"type": "disabled"}},
+    "claude-opus-5": {"thinking": {"type": "disabled"}},
+    "claude-opus-5-5": {"output_config": {"effort": "low"}},
+}
+
 
 def build_payload(model: str, messages: list[Message], images: Sequence[Frame], max_tokens: int) -> dict:
     system = "\n\n".join(m.content for m in messages if m.role == "system")
@@ -24,7 +36,7 @@ def build_payload(model: str, messages: list[Message], images: Sequence[Frame], 
         ]
         # Images before the text of the last user turn, as Anthropic recommends.
         convo[-1]["content"] = blocks + convo[-1]["content"]
-    payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True}
+    payload = {"model": model, "max_tokens": max_tokens, "messages": convo, "stream": True, **FAST.get(model, {})}
     if system:
         payload["system"] = system
     return payload

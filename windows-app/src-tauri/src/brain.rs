@@ -1,16 +1,22 @@
-//! Starts `freefall run --events` for each task and relays its JSON events.
+//! Runs `freefall run --events --wait-task` for each task and relays its JSON events.
 //!
 //! stdout: one JSON event per line, re-emitted to the webviews as `brain-event`.
-//! stdin:  control messages (stop, confirmation answers). Closing it stops the run.
+//! stdin:  the task first, then control messages (stop, confirmation answers).
+//!         Closing it stops the run.
 //! stderr: the human log; its tail is attached to the final `exit` event.
+//!
+//! The brain is started when the panel opens, before the user has finished typing:
+//! Python then has its modules loaded when the task arrives, which saves about 0.4 s
+//! a task. A brain that got no task is closed after `WARM_IDLE` with the panel hidden.
 
 use crate::{keys, settings, ui};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::env;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, ChildStderr, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -18,6 +24,8 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const STDERR_TAIL: usize = 40;
+/// How long a started brain may wait for a task while the panel is hidden.
+const WARM_IDLE: Duration = Duration::from_secs(300);
 
 struct Running {
     id: u64,
@@ -26,9 +34,31 @@ struct Running {
     live: bool,
 }
 
+/// A brain that has loaded and waits for its task on stdin.
+struct Warm {
+    id: u64,
+    child: Child,
+    stdin: ChildStdin,
+    /// What it was started with (model, keys, paths): a task never runs on stale settings.
+    sig: u64,
+    born_ms: u64,
+}
+
+impl Warm {
+    fn alive(&mut self) -> bool {
+        self.child.try_wait().ok().flatten().is_none()
+    }
+
+    fn close(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 #[derive(Default)]
 pub struct Brain {
     running: Mutex<Option<Running>>,
+    warm: Mutex<Option<Warm>>,
     seq: AtomicU64,
 }
 
@@ -78,7 +108,156 @@ impl Brain {
                 let _ = run.child.wait();
             }
         }
+        if let Some(w) = self.warm.lock().ok().and_then(|mut g| g.take()) {
+            w.close();
+        }
     }
+}
+
+/// Everything a started brain depends on. Keys are hashed, never kept.
+fn signature(exe: &Path, s: &settings::Settings, runs: &Path) -> u64 {
+    let mut h = DefaultHasher::new();
+    (exe, runs, &s.provider, &s.decider, s.max_turns, &s.compat_base_url).hash(&mut h);
+    keys::saved().hash(&mut h);
+    for e in ["FREEFALL_BIN", "PATH"] {
+        env::var_os(e).hash(&mut h);
+    }
+    h.finish()
+}
+
+struct Plan {
+    exe: PathBuf,
+    s: settings::Settings,
+    runs: PathBuf,
+    sig: u64,
+}
+
+fn plan(app: &AppHandle) -> Result<Plan, String> {
+    let s = settings::load(app);
+    let exe = locate(&s)?;
+    let runs = settings::data_dir(app)?.join("runs");
+    let sig = signature(&exe, &s, &runs);
+    Ok(Plan { exe, s, runs, sig })
+}
+
+/// Start a brain that loads and then waits for its task on stdin.
+fn spawn_brain(app: &AppHandle, p: &Plan) -> Result<Warm, String> {
+    let mut cmd = base_command(&p.exe, &p.s);
+    cmd.args(["run", "--events", "--wait-task", "--provider", &p.s.provider, "--decider", &p.s.decider, "--max-turns"])
+        .arg(p.s.max_turns.to_string())
+        .arg("--runs-dir")
+        .arg(&p.runs);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", p.exe.display()))?;
+    let id = app.state::<Brain>().seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("could not connect to the brain".into());
+    };
+    relay(app, id, stdout, stderr);
+    Ok(Warm { id, child, stdin, sig: p.sig, born_ms: ui::now_ms() })
+}
+
+/// Have a brain ready for the next task, unless one with the same settings already is.
+pub fn prewarm(app: &AppHandle) {
+    let Ok(p) = plan(app) else { return };
+    let brain = app.state::<Brain>();
+    let Ok(mut guard) = brain.warm.lock() else { return };
+    if let Some(w) = guard.as_mut() {
+        if w.sig == p.sig && w.alive() {
+            return;
+        }
+    }
+    if let Some(old) = guard.take() {
+        old.close();
+    }
+    if let Ok(w) = spawn_brain(app, &p) {
+        close_when_idle(app, w.id);
+        *guard = Some(w);
+    }
+}
+
+/// `prewarm` off the calling thread: starting a process takes a few milliseconds.
+pub fn prewarm_soon(app: &AppHandle) {
+    let app = app.clone();
+    thread::spawn(move || prewarm(&app));
+}
+
+/// Close a waiting brain once the panel has been hidden for `WARM_IDLE`.
+fn close_when_idle(app: &AppHandle, id: u64) {
+    let app = app.clone();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(30));
+        // Ask the window before taking the lock: `start_task` runs on the main thread
+        // and takes it, while a window query waits for the main thread.
+        let (visible, shown) = (ui::panel_visible(&app), ui::last_shown_ms(&app));
+        let brain = app.state::<Brain>();
+        let Ok(mut guard) = brain.warm.lock() else { return };
+        let Some(w) = guard.as_ref().filter(|w| w.id == id) else { return };
+        if !visible && ui::now_ms().saturating_sub(w.born_ms.max(shown)) > WARM_IDLE.as_millis() as u64 {
+            if let Some(w) = guard.take() {
+                w.close();
+            }
+            return;
+        }
+    });
+}
+
+/// Relay the brain's events to the webviews until its stdout closes.
+fn relay(app: &AppHandle, id: u64, stdout: ChildStdout, stderr: ChildStderr) {
+    let tail: Arc<Mutex<VecDeque<String>>> = Arc::default();
+    let tail_w = tail.clone();
+    thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Ok(mut t) = tail_w.lock() {
+                if t.len() == STDERR_TAIL {
+                    t.pop_front();
+                }
+                t.push_back(line);
+            }
+        }
+    });
+
+    let app_r = app.clone();
+    thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let Ok(mut ev) = serde_json::from_str::<Value>(&line) else { continue };
+            let kind = ev.get("type").and_then(Value::as_str).unwrap_or_default().to_owned();
+            if matches!(kind.as_str(), "timing" | "session" | "decision") {
+                continue; // bulky and not shown
+            }
+            if let Some(obj) = ev.as_object_mut() {
+                obj.remove("context"); // the full model prompt of each turn
+                obj.insert("task".into(), id.into());
+            }
+            if kind == "confirm_request" {
+                ui::show_for_confirm(&app_r);
+            }
+            let _ = app_r.emit("brain-event", ev);
+        }
+        // stdout closed. `start_task` files a brain under `running` before it lets go of
+        // that lock, so a brain not found there never got a task: close it quietly.
+        let brain = app_r.state::<Brain>();
+        let run = brain.running.lock().ok().and_then(|mut g| g.take_if(|r| r.id == id));
+        let Some(mut run) = run else {
+            if let Some(w) = brain.warm.lock().ok().and_then(|mut g| g.take_if(|w| w.id == id)) {
+                w.close();
+            }
+            return;
+        };
+        run.stdin = None;
+        let code = run.child.wait().ok().and_then(|s| s.code());
+        thread::sleep(Duration::from_millis(50)); // let stderr drain
+        let stderr_tail: Vec<String> = tail.lock().map(|t| t.iter().cloned().collect()).unwrap_or_default();
+        let _ = app_r.emit("brain-event", json!({"type": "exit", "task": id, "code": code, "stderr": stderr_tail}));
+        ui::on_task_end(&app_r);
+    });
+}
+
+fn send_task(w: &mut Warm, msg: &str) -> std::io::Result<()> {
+    writeln!(w.stdin, "{msg}")?;
+    w.stdin.flush()
 }
 
 /// Where freefall.exe is: settings, FREEFALL_BIN, a `.venv` above the app, the `.venv`
@@ -147,78 +326,31 @@ pub fn start_task(app: AppHandle, brain: State<'_, Brain>, text: String, live: b
             return Err("a task is already running".into());
         }
     }
-    let s = settings::load(&app);
-    let exe = locate(&s)?;
-    let runs = settings::data_dir(&app)?.join("runs");
-    let mut cmd = base_command(&exe, &s);
-    cmd.args(["run", "--events", "--text"])
-        .arg(&text)
-        .args(["--provider", &s.provider, "--decider", &s.decider, "--max-turns"])
-        .arg(s.max_turns.to_string())
-        .arg("--runs-dir")
-        .arg(&runs);
-    if live {
-        cmd.args(["--live", "--yes-live"]);
-    } else {
-        cmd.arg("--dry-run");
+    let p = plan(&app)?;
+    let msg = json!({"type": "task", "text": text, "live": live}).to_string();
+    // The brain started when the panel opened, if it is still up and has the same settings.
+    let mut ready = None;
+    if let Some(mut w) = brain.warm.lock().ok().and_then(|mut g| g.take()) {
+        if w.sig == p.sig && w.alive() && send_task(&mut w, &msg).is_ok() {
+            ready = Some(w);
+        } else {
+            w.close();
+        }
     }
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("could not start {}: {e}", exe.display()))?;
-    let id = brain.seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let stdout = child.stdout.take().ok_or("no stdout")?;
-    let stderr = child.stderr.take().ok_or("no stderr")?;
-    let stdin = child.stdin.take();
-    *guard = Some(Running { id, child, stdin, live });
+    let w = match ready {
+        Some(w) => w,
+        None => {
+            let mut w = spawn_brain(&app, &p)?;
+            if let Err(e) = send_task(&mut w, &msg) {
+                w.close();
+                return Err(format!("the brain stopped listening: {e}"));
+            }
+            w
+        }
+    };
+    let id = w.id;
+    *guard = Some(Running { id, child: w.child, stdin: Some(w.stdin), live });
     drop(guard);
-
-    let tail: Arc<Mutex<VecDeque<String>>> = Arc::default();
-    let tail_w = tail.clone();
-    thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if let Ok(mut t) = tail_w.lock() {
-                if t.len() == STDERR_TAIL {
-                    t.pop_front();
-                }
-                t.push_back(line);
-            }
-        }
-    });
-
-    let app_r = app.clone();
-    thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            let Ok(mut ev) = serde_json::from_str::<Value>(&line) else { continue };
-            let kind = ev.get("type").and_then(Value::as_str).unwrap_or_default().to_owned();
-            if matches!(kind.as_str(), "timing" | "session" | "decision") {
-                continue; // bulky and not shown
-            }
-            if let Some(obj) = ev.as_object_mut() {
-                obj.remove("context"); // the full model prompt of each turn
-                obj.insert("task".into(), id.into());
-            }
-            if kind == "confirm_request" {
-                ui::show_for_confirm(&app_r);
-            }
-            let _ = app_r.emit("brain-event", ev);
-        }
-        // stdout closed: the run is over
-        let code = {
-            let brain = app_r.state::<Brain>();
-            let mut guard = brain.running.lock().ok();
-            match guard.as_mut().and_then(|g| g.take_if(|r| r.id == id)) {
-                Some(mut run) => {
-                    run.stdin = None;
-                    run.child.wait().ok().and_then(|s| s.code())
-                }
-                None => None,
-            }
-        };
-        thread::sleep(Duration::from_millis(50)); // let stderr drain
-        let stderr_tail: Vec<String> = tail.lock().map(|t| t.iter().cloned().collect()).unwrap_or_default();
-        let _ = app_r.emit("brain-event", json!({"type": "exit", "task": id, "code": code, "stderr": stderr_tail}));
-        ui::on_task_end(&app_r);
-    });
-
     ui::on_task_start(&app, live);
     Ok(id)
 }

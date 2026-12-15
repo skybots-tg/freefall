@@ -98,7 +98,7 @@ Run the installer: it puts Freefall in the Start menu for your user only, no adm
 
 The app looks for `freefall.exe` at the path set in Settings, in `FREEFALL_BIN`, in a `.venv` next to or above the app, in the `.venv` of the checkout it was built from, then on PATH. `freefall-desktop.exe --task "..."` opens the panel and dry-runs the task; `--autostart` starts it in the tray without the panel. `FREEFALL_SHOW_IN_CAPTURE=1` makes the windows visible to screenshots for demos (the model then sees them too).
 
-`freefall run --events` is the protocol between the two: JSON lines on stdout (`ready`, `turn`, `cmd`, `action` with screen points, `say`, `confirm_request`, `turn_done`, `result` with tokens and cost), the human log on stderr, and `{"type":"stop"}` or `{"type":"confirm","id":N,"ok":true}` on stdin. Closing stdin stops the run.
+`freefall run --events` is the protocol between the two: JSON lines on stdout (`ready`, `turn`, `cmd`, `action` with screen points, `say`, `confirm_request`, `turn_done`, `result` with tokens and cost), the human log on stderr, and `{"type":"stop"}` or `{"type":"confirm","id":N,"ok":true}` on stdin. Closing stdin stops the run. With `--wait-task` the brain loads first and takes the task from stdin as `{"type":"task","text":"...","live":false}`: the app starts it when the panel opens, so a task skips Python's start-up (about 0.4 s).
 
 ## How it works
 

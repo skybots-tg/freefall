@@ -58,7 +58,7 @@ pub fn key_status() -> Vec<KeyInfo> {
 }
 
 #[tauri::command]
-pub fn save_key(env: String, value: String) -> Result<(), String> {
+pub fn save_key(app: tauri::AppHandle, env: String, value: String) -> Result<(), String> {
     let env = known(&env)?;
     let value = value.trim();
     if value.is_empty() {
@@ -67,13 +67,17 @@ pub fn save_key(env: String, value: String) -> Result<(), String> {
     if value.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("a key has no spaces or line breaks".into());
     }
-    imp::write(&format!("{PREFIX}{env}"), value)
+    imp::write(&format!("{PREFIX}{env}"), value)?;
+    crate::brain::prewarm_soon(&app); // the waiting brain gets the new key
+    Ok(())
 }
 
 #[tauri::command]
-pub fn delete_key(env: String) -> Result<(), String> {
+pub fn delete_key(app: tauri::AppHandle, env: String) -> Result<(), String> {
     let env = known(&env)?;
-    imp::delete(&format!("{PREFIX}{env}"))
+    imp::delete(&format!("{PREFIX}{env}"))?;
+    crate::brain::prewarm_soon(&app);
+    Ok(())
 }
 
 #[cfg(windows)]

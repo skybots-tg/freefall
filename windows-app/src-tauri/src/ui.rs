@@ -53,8 +53,16 @@ fn hide_from_capture() -> bool {
     std::env::var_os("FREEFALL_SHOW_IN_CAPTURE").map_or(true, |v| v.is_empty() || v == "0")
 }
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+pub fn panel_visible(app: &AppHandle) -> bool {
+    app.get_webview_window(PANEL).is_some_and(|w| w.is_visible().unwrap_or(false))
+}
+
+pub fn last_shown_ms(app: &AppHandle) -> u64 {
+    app.state::<UiState>().shown_at.load(Ordering::SeqCst)
 }
 
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
@@ -235,6 +243,7 @@ pub fn show_panel(app: &AppHandle, anchor: Option<Rect>) {
     let _ = w.unminimize();
     let _ = w.set_focus();
     let _ = app.emit_to(PANEL, "panel-shown", ());
+    crate::brain::prewarm_soon(app); // the next task starts while the user is still typing
 }
 
 pub fn toggle_panel(app: &AppHandle, anchor: Option<Rect>) {
@@ -282,6 +291,9 @@ pub fn on_task_start(app: &AppHandle, live: bool) {
 
 pub fn on_task_end(app: &AppHandle) {
     set_tray_tooltip(app, "Freefall");
+    if panel_visible(app) {
+        crate::brain::prewarm_soon(app);
+    }
     let state = app.state::<UiState>();
     state.confirm_open.store(false, Ordering::SeqCst);
     // The overlay finishes replaying, plays "done", then hides itself through `hide_overlay`.

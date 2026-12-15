@@ -111,6 +111,7 @@ pub fn save_settings(app: AppHandle, settings: Settings) -> Result<Settings, Str
         crate::autostart::apply(s.autostart)?;
     }
     store(&app, &s)?;
+    crate::brain::prewarm_soon(&app); // restart the waiting brain with the new settings
     Ok(s)
 }
 

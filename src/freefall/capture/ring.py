@@ -14,6 +14,17 @@ class FrameRing:
         self._lock = threading.Lock()
         self._seq = 0
         self.last_changed_t: float | None = None
+        self._booster = None
+
+    def set_booster(self, fn) -> None:
+        """`fn(seconds)` makes the capturer grab faster for a while."""
+        self._booster = fn
+
+    def boost(self, seconds: float) -> None:
+        """Ask for frames faster for `seconds`: the agent just acted and waits
+        for the screen to react. A no-op without a local capturer."""
+        if self._booster is not None:
+            self._booster(seconds)
 
     def push(self, frame: Frame, *, seq: int | None = None) -> Frame:
         with self._lock:

@@ -99,13 +99,18 @@ class Command:
     # The line as the model wrote it, when `raw` was rewritten (coordinates
     # converted from the model's grid). Shown back to that model.
     source: str | None = None
+    # What the model said it is doing: `click 840 265 # close the update
+    # dialog`. Never part of `raw`, so the safety gate and the client see the
+    # command alone; shown back to the model so it remembers what it did.
+    why: str = ""
 
     def summary(self) -> str:
         return self.raw
 
     @property
     def as_written(self) -> str:
-        return self.source or self.raw
+        line = self.source or self.raw
+        return f"{line} # {self.why}" if self.why else line
 
 
 @dataclass
@@ -138,6 +143,31 @@ def _unquote(text: str) -> str:
             i += 1
         return "".join(out)
     return s
+
+
+MAX_WHY_CHARS = 100
+
+
+def _split_why(s: str) -> tuple[str, str]:
+    """`click 840 265 # close button` -> ("click 840 265", "close button").
+
+    The note starts at the first ` #` outside quotes that is not an element
+    id (`#12`). Quotes inside the note are the note's own text."""
+    quote = None
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if quote:
+            if ch == "\\":
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "#" and i > 0 and s[i - 1].isspace() and not s[i + 1:i + 2].isdigit():
+            return s[:i].rstrip(), s[i + 1:].strip()[:MAX_WHY_CHARS]
+        i += 1
+    return s, ""
 
 
 def _clean(line: str) -> str:
@@ -218,8 +248,25 @@ def parse_line(line: str, *, width: int | None = None, height: int | None = None
     `elements`: the element table the model was shown this turn (anything
     with `.get(n) -> dict`, optionally `.table` for its id). Without it,
     element lines are rejected so the model falls back to coordinates.
+    A trailing `# words` is the model's note on what the line is for
+    (`Command.why`).
     """
     s = _clean(line)
+    head, why = _split_why(s)
+    if why:
+        m = re.match(r"([A-Za-z_]+)\s*:?\s*(.*)$", head)
+        verb = VERB_ALIASES.get(m.group(1).lower(), m.group(1).lower()) if m else ""
+        rest = m.group(2).strip() if m else ""
+        if verb in STRING_VERBS and not (len(rest) >= 2 and rest[0] in "\"'" and rest[-1] == rest[0]):
+            head, why = s, ""  # unquoted text keeps its #: `type see # 5`
+    s = head
+    parsed = _parse_clean(s, width=width, height=height, index=index, elements=elements)
+    if isinstance(parsed, Command) and why:
+        parsed.why = why
+    return parsed
+
+
+def _parse_clean(s: str, *, width: int | None, height: int | None, index: int, elements) -> Parsed | None:
     if not s or s.startswith("#") or s.startswith("//"):
         return None
     m = re.match(r"([A-Za-z_]+)\b(.*)$", s)

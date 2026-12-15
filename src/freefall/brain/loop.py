@@ -7,6 +7,17 @@ line ends the reply: nothing after it is queued, and the stream is closed if
 the model keeps writing. After the stream ends, wait for the screen to react,
 then start the next turn with the newest frame, held modifiers and confirmed
 commands.
+
+Waiting for the screen: after a turn that acted, the loop waits until the
+screen has changed and then stayed still for `settle_quiet_s`, at most
+`app_response_timeout_s`, so the next screenshot shows the app's answer and
+not its first frame. When an earlier command of the turn changed the screen
+but the last one shows nothing within `settle_no_reaction_s`, the wait ends
+there. A turn that did not act waits for nothing.
+
+Inside one reply, a command that follows a click, double, drag or key press
+waits the same way, only shorter (`between_*`): text typed right after a
+click on a chat must land in that chat, not in whatever had focus before.
 """
 from __future__ import annotations
 
@@ -33,6 +44,10 @@ from ..telemetry import Telemetry
 from ..types import Frame
 from .prompt import build_context, system_prompt
 
+# Commands after which the app may move focus or open something, so the next
+# command of the same reply waits for the screen first.
+REACTS = {"click", "double", "drag", "press"}
+
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
 
 
@@ -43,6 +58,13 @@ class BrainConfig:
     max_tokens: int = 600
     frames_per_turn: int = 1
     app_response_timeout_s: float = 1.5
+    settle_quiet_s: float = 0.25  # the screen must stay still this long after it reacted
+    settle_no_reaction_s: float = 0.6  # how long the last command may take to show anything
+    # Between commands of one reply: wait at most between_limit_s, and only
+    # between_idle_s when the screen shows no reaction at all.
+    between_limit_s: float = 1.0
+    between_idle_s: float = 0.35
+    between_quiet_s: float = 0.15
     dry_run: bool = True
     verify_done: bool = True
     done_threshold: float = 0.5  # step_done below this: keep going, or report unverified
@@ -143,7 +165,8 @@ class Brain:
         self.cursor = cursor
         self.ax_chain = ax_chain
         self.user_idle = user_idle
-        self.confirmed: list[str] = []
+        self.confirmed: list[str] = []  # for the model: each line with its note
+        self._recent: list[str] = []  # for the risk check: the commands alone
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
@@ -153,6 +176,9 @@ class Brain:
         self.task_from_partial = False
         self._done_summary: str | None = None
         self._last_dispatch_t: float | None = None
+        self._settled_t: float | None = None  # _last_dispatch_t the last settle covered
+        self._batch_t: float | None = None  # first input since the last settle
+        self._inspects: list[dict] = []  # regions to zoom into on the next turn's frame
         self._watchers: list[asyncio.Task] = []  # app-response clocks, outlive their turn
         self._hold: asyncio.Event | None = None  # set = the next turn's commands may run
         self._turn_mutated = False
@@ -240,9 +266,15 @@ class Brain:
         self.print(f"target -> {answers[0].choice}{where}")
 
     # ---------------------------------------------------------------- dispatch
+    def _confirm(self, cmd: Command, status: str) -> None:
+        """Record a command's outcome: with its note for the model, alone for
+        the risk check, which must judge commands, not the model's words."""
+        self.confirmed.append(f"{cmd.as_written} ({status})")
+        self._recent.append(f"{cmd.raw} ({status})")
+
     async def _dispatch(self, cmd: Command, timing: ActionTiming, frame: Frame, assessment: asyncio.Task | None = None) -> None:
         if self.killswitch.stopped or self.interrupted.is_set():
-            self.confirmed.append(f"{cmd.as_written} (skipped: interrupted)")
+            self._confirm(cmd, "skipped: interrupted")
             self._log("action", turn=timing.turn, index=timing.index, command=cmd.raw, verdict="skipped",
                       status="interrupted", points=[])
             if assessment is not None:
@@ -266,7 +298,7 @@ class Brain:
             self._done_summary = cmd.args["text"] or "done"
 
         if assessment is None:
-            context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+            context = f"Task: {self.task}\nRecent: {'; '.join(self._recent[-4:])}"
             assessment = asyncio.ensure_future(self.gate.assess(cmd, frame, context))
         verdict: Verdict = await self.gate.finalize(cmd, await assessment)
         timing.extra["verdict"] = verdict.action
@@ -276,7 +308,7 @@ class Brain:
             timing.extra["risk_backend"] = verdict.backend
         if verdict.action == "deny":
             timing.dispatched_t = self.clock.now()
-            self.confirmed.append(f"{cmd.as_written} (denied: {verdict.reason})")
+            self._confirm(cmd, f"denied: {verdict.reason}")
             self.print(f"  DENIED {cmd.raw}: {verdict.reason}")
             self._log("action", turn=timing.turn, index=timing.index, command=cmd.raw, verdict="deny",
                       status=verdict.reason, points=[])
@@ -286,12 +318,18 @@ class Brain:
         timing.dispatched_t = res.posted_t if res.posted_t is not None else self.clock.now()
         if cmd.verb in MUTATING:
             self._last_dispatch_t = timing.dispatched_t
+            if self._batch_t is None:
+                self._batch_t = timing.dispatched_t
+            if not self.cfg.dry_run:
+                boost = getattr(self.ring, "boost", None)
+                if boost is not None:
+                    boost(self.cfg.app_response_timeout_s + 0.5)  # see the reaction within a frame or two
         status = "ok" if res.error is None else f"error: {res.error}"
         if self.cfg.dry_run and res.events:
             status = "ok, simulated"
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
-        self.confirmed.append(f"{cmd.as_written} ({status})")
+        self._confirm(cmd, status)
         self._report(cmd, res.events, verdict, timing)
         self._log("action", turn=timing.turn, index=timing.index, command=cmd.raw, verdict=verdict.action,
                   status=status, points=event_points(res.events))
@@ -306,7 +344,7 @@ class Brain:
         if self.pointer is None:
             timing.dispatched_t = self.clock.now()
             timing.extra["error"] = "no_pointer"
-            self.confirmed.append(f"{cmd.raw} (error: no pointer lane)")
+            self._confirm(cmd, "error: no pointer lane")
             self.feedback.append("point is unavailable here: it needs FREEFALL_POINTER and a client with a target app. "
                                  "Use click/move/scroll lines instead.")
             self._finish_timing(timing)
@@ -341,7 +379,7 @@ class Brain:
         timing.dispatched_t = self.clock.now()
         summary = result.summary()
         self.print(f"  {summary}")
-        self.confirmed.append(f"{cmd.raw} ({summary})")
+        self._confirm(cmd, summary)
         if result.status not in ("done", "pressed"):
             self.feedback.append(f"{cmd.raw} ended: {result.status} {result.detail}".strip())
         if result.status in ("error", "stopped"):
@@ -380,27 +418,10 @@ class Brain:
             self.feedback.append(f"task #{cmd.args['id']} {'done' if ok else 'not found'}")
 
     def _inspect(self, cmd: Command, frame: Frame) -> None:
-        """Crop the region from the newest frame for the next turn, plus AX info."""
-        from io import BytesIO
-
-        from PIL import Image
-
+        """Queue the region: the next turn crops it from its own frame, which
+        shows what the commands after this one did. AX info right away."""
         a = cmd.args
-        try:
-            img = Image.open(BytesIO(frame.jpeg))
-            box = (max(0, a["x"]), max(0, a["y"]), min(frame.width, a["x"] + a["w"]), min(frame.height, a["y"] + a["h"]))
-            crop = img.crop(box)
-            scale = min(4.0, 640 / max(crop.width, crop.height, 1))
-            if scale > 1:
-                crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
-            buf = BytesIO()
-            crop.convert("RGB").save(buf, "JPEG", quality=80)
-            self.extra_images.append(
-                Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
-            )
-            self.feedback.append(f"inspect {box}: zoomed image attached (second image)")
-        except Exception as exc:
-            self.feedback.append(f"inspect failed: {exc}")
+        self._inspects.append(a)
         if self.ax_chain and frame.display is not None:
             gx, gy = Mapping.for_frame(frame).to_global(a["x"] + a["w"] / 2, a["y"] + a["h"] / 2)
             try:
@@ -409,6 +430,31 @@ class Brain:
                 chain = []
             if chain:
                 self.feedback.append("AX at inspect center: " + " < ".join(e.label() for e in chain[:3]))
+
+    def _crop_inspects(self, frame: Frame) -> None:
+        """Zoom into the regions queued by last turn's inspect lines."""
+        from io import BytesIO
+
+        from PIL import Image
+
+        queued, self._inspects = self._inspects, []
+        for a in queued:
+            try:
+                img = Image.open(BytesIO(frame.jpeg))
+                box = (max(0, a["x"]), max(0, a["y"]), min(frame.width, a["x"] + a["w"]),
+                       min(frame.height, a["y"] + a["h"]))
+                crop = img.crop(box)
+                scale = min(4.0, 640 / max(crop.width, crop.height, 1))
+                if scale > 1:
+                    crop = crop.resize((int(crop.width * scale), int(crop.height * scale)))
+                buf = BytesIO()
+                crop.convert("RGB").save(buf, "JPEG", quality=80)
+                self.extra_images.append(
+                    Frame(jpeg=buf.getvalue(), width=crop.width, height=crop.height, t=frame.t, label=f"inspect {box}")
+                )
+                self.feedback.append(f"inspect {box}: zoomed image of this screenshot attached (next image)")
+            except Exception as exc:
+                self.feedback.append(f"inspect failed: {exc}")
 
     # -------------------------------------------------------------- app watch
     async def _watch_app_response(self, timing: ActionTiming) -> None:
@@ -436,6 +482,8 @@ class Brain:
             if t.app_response_t is not None and t.feedback_t is None and t.extra.get("app_frame_seq", 1 << 30) <= frame.seq:
                 t.feedback_t = request_t
         cursor_px = self._cursor_px(frame)
+        if self._inspects:
+            self._crop_inspects(frame)
         a = self.tasks.active()
         context = build_context(
             task=self.task,
@@ -473,6 +521,7 @@ class Brain:
         watchers: list[asyncio.Task] = []
 
         async def dispatcher() -> None:
+            prev_t = None  # when the last click or key press of this reply ran
             while True:
                 item = await queue.get()
                 if item is None:
@@ -480,7 +529,12 @@ class Brain:
                 cmd, timing, assessment = item
                 if self._hold is not None:
                     await self._hold.wait()  # an overlapped step_done may still end the task
+                if prev_t is not None and cmd.verb in MUTATING and cmd.verb != "wait":
+                    await self._settle_between(prev_t)
                 await self._dispatch(cmd, timing, frame, assessment)
+                acted = cmd.verb in MUTATING and timing.extra.get("verdict") != "deny" and not timing.extra.get("error")
+                if not self.cfg.dry_run and cmd.verb in MUTATING:
+                    prev_t = timing.dispatched_t if acted and cmd.verb in REACTS else None
                 if cmd.verb in MUTATING and timing.extra.get("verdict") != "deny":
                     self._turn_mutated = True
                 if not self.cfg.dry_run and cmd.verb in MUTATING:
@@ -534,7 +588,7 @@ class Brain:
                 )
                 self.print(f"cmd {turn}.{n_cmds}  {p.raw}")
                 self._log("cmd", turn=turn, index=n_cmds, raw=p.raw)
-                context = f"Task: {self.task}\nRecent: {'; '.join(self.confirmed[-4:])}"
+                context = f"Task: {self.task}\nRecent: {'; '.join(self._recent[-4:])}"
                 assessment = asyncio.create_task(self.gate.assess(p, frame, context))
                 assessments.append(assessment)
                 queue.put_nowait((p, t, assessment))
@@ -654,9 +708,43 @@ class Brain:
         return rect[2] * rect[3] < self.cfg.replan_min_area * f.width * f.height
 
     async def _settle(self) -> None:
-        """Wait (bounded) until the screen shows a reaction to our last action."""
-        if not self.cfg.dry_run and self._last_dispatch_t is not None:
-            await self.ring.wait_change_after(self._last_dispatch_t, self.cfg.app_response_timeout_s)
+        """Wait (bounded) until the screen has reacted to our last action and
+        then stayed still for settle_quiet_s: a window that opens, a page that
+        draws, a list that fills in. Nothing to wait for when no input ran
+        since the last settle."""
+        t = self._last_dispatch_t
+        if self.cfg.dry_run or t is None or (self._settled_t is not None and t <= self._settled_t):
+            return
+        first = self._batch_t if self._batch_t is not None else t
+        self._settled_t, self._batch_t = t, None
+        c = self.cfg
+        await self._await_screen(first, t, limit=c.app_response_timeout_s, idle_limit=c.app_response_timeout_s,
+                                 quiet=c.settle_quiet_s, no_reaction=c.settle_no_reaction_s)
+
+    async def _settle_between(self, t: float) -> None:
+        """Before the next command of a reply: let the last click or key press land."""
+        c = self.cfg
+        await self._await_screen(t, t, limit=c.between_limit_s, idle_limit=c.between_idle_s,
+                                 quiet=c.between_quiet_s, no_reaction=c.between_idle_s)
+
+    async def _await_screen(self, first: float, last: float, *, limit: float, idle_limit: float, quiet: float,
+                            no_reaction: float) -> None:
+        """Return once the screen changed after `first` and then stayed still
+        for `quiet` (and the command at `last` had `no_reaction` seconds to show
+        something), or after `limit` (`idle_limit` while nothing changed)."""
+        if not hasattr(self.ring, "last_changed_t"):
+            await self.ring.wait_change_after(last, idle_limit)
+            return
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        while True:
+            changed, now = self.ring.last_changed_t, self.clock.now()
+            reacted = changed is not None and changed > first
+            if reacted and now - changed >= quiet and (changed > last or now - last >= no_reaction):
+                return
+            if loop.time() - start >= (limit if reacted else idle_limit):
+                return
+            await asyncio.sleep(0.02)
 
     async def _app_state(self, frame: Frame) -> str:
         """Element names and values for a step_done question, so a decider

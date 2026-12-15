@@ -4,6 +4,8 @@ stdout carries one JSON object per line, nothing else: the human log goes to
 stderr and is repeated as `log` events. stdin is the app's control channel,
 one JSON object per line:
 
+    {"type": "task", "text": "...", "live": false}
+                                             the task, first line, with --wait-task
     {"type": "stop"}                         stop now (same as Esc twice)
     {"type": "confirm", "id": 3, "ok": true} answer a `confirm_request`
 

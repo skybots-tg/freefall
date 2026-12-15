@@ -15,7 +15,10 @@ from .ring import FrameRing
 
 class Capturer:
     """Grabs the chosen display at up to `fps`, keeps changed (or heartbeat)
-    frames, encodes them to JPEG and pushes them into a FrameRing."""
+    frames, encodes them to JPEG and pushes them into a FrameRing.
+
+    `boost(seconds)` raises the rate to `boost_fps` for a while, so a reaction
+    to the agent's own input is seen within a frame or two."""
 
     def __init__(
         self,
@@ -25,6 +28,7 @@ class Capturer:
         ring: FrameRing | None = None,
         *,
         fps: float = 4.0,
+        boost_fps: float = 15.0,
         max_edge: int = 1280,
         jpeg_quality: int = 70,
         gate: ChangeGate | None = None,
@@ -35,12 +39,16 @@ class Capturer:
         self.clock = clock
         self.ring = ring or FrameRing()
         self.fps = fps
+        self.boost_fps = max(fps, boost_fps)
+        self._boost_until = 0.0
         self.max_edge = max_edge
         self.jpeg_quality = jpeg_quality
         self.gate = gate or ChangeGate()
         self.on_frame = on_frame
         self._stop = threading.Event()
+        self._wake = threading.Event()  # stop or boost: end the current pause now
         self._thread: threading.Thread | None = None
+        self.ring.set_booster(self.boost)
         self.stats = {"grabs": 0, "kept": 0, "errors": 0, "grab_ms": 0.0, "encode_ms": 0.0}
         self.last_error: str | None = None
 
@@ -77,8 +85,11 @@ class Capturer:
             self.on_frame(frame)
         return frame
 
+    def boost(self, seconds: float) -> None:
+        self._boost_until = max(self._boost_until, time.monotonic() + seconds)
+        self._wake.set()
+
     def _run(self) -> None:
-        period = 1.0 / max(self.fps, 0.1)
         while not self._stop.is_set():
             start = time.monotonic()
             try:
@@ -86,8 +97,10 @@ class Capturer:
             except Exception as exc:  # keep capturing; surface the last error
                 self.stats["errors"] += 1
                 self.last_error = str(exc)
+            fps = self.boost_fps if start < self._boost_until else self.fps
             elapsed = time.monotonic() - start
-            self._stop.wait(max(0.0, period - elapsed))
+            self._wake.wait(max(0.0, 1.0 / max(fps, 0.1) - elapsed))
+            self._wake.clear()
 
     def start(self) -> "Capturer":
         if self._thread is None:
@@ -97,6 +110,7 @@ class Capturer:
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         if self._thread:
             self._thread.join(timeout=2.0)
             self._thread = None

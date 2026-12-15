@@ -160,3 +160,69 @@ def test_threads_do_not_leak_after_eof():
     ctl = AppControl(EventStream(SessionClock(), io.StringIO()), on_stop=lambda _r: None, inp=io.StringIO("")).start()
     ctl._thread.join(2)
     assert threading.active_count() <= before
+
+
+def _fake_screen(monkeypatch, tmp_path):
+    from PIL import Image
+
+    from freefall.capture.gate import downscale
+    from freefall.types import DisplayGeometry
+
+    screen = Image.new("RGB", (320, 200), "white")
+
+    class Backend:
+        name = "synthetic"
+
+        def grab(self, display, max_edge):
+            return downscale(screen, max_edge)
+
+    monkeypatch.setattr("freefall.capture.displays.pick_display", lambda _: DisplayGeometry(1, 0, 0, 320, 200, 1))
+    monkeypatch.setattr("freefall.capture.backends.make_backend", lambda *_a, **_k: Backend())
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+
+def test_wait_task_runs_the_task_the_app_sends_later(monkeypatch, tmp_path, capsys):
+    """The app starts the brain while the user types, then sends the task."""
+    from freefall.cli import main
+
+    _fake_screen(monkeypatch, tmp_path)
+    r, w = os.pipe()
+    monkeypatch.setattr(sys, "stdin", os.fdopen(r, "r", encoding="utf-8"))
+    os.write(w, b'\n{"type": "task", "text": "hi", "live": false}\n')
+    try:
+        code = main(["run", "--provider", "fake:demo", "--decider", "local", "--events", "--wait-task",
+                     "--no-tap", "--runs-dir", str(tmp_path / "runs")])
+    finally:
+        os.close(w)
+    recs = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert code == 0
+    assert "ready" in [x["type"] for x in recs] and recs[-1]["type"] == "result"
+    assert recs[-1]["status"] == "done"
+
+
+def test_wait_task_ends_quietly_when_no_task_comes(monkeypatch, tmp_path, capsys):
+    from freefall.cli import main
+
+    _fake_screen(monkeypatch, tmp_path)
+    for feed in ["", '{"type": "stop"}\n']:
+        monkeypatch.setattr(sys, "stdin", io.StringIO(feed))
+        assert main(["run", "--provider", "fake:demo", "--events", "--wait-task", "--no-tap",
+                     "--runs-dir", str(tmp_path / "runs")]) == 0
+        assert capsys.readouterr().out == ""  # nothing for the app to show
+
+
+def test_wait_task_takes_no_text(capsys):
+    from freefall.cli import main
+
+    assert main(["run", "--events", "--wait-task", "--text", "hi", "--provider", "fake:demo"]) == 2
+    assert "--wait-task" in capsys.readouterr().err
+
+
+def test_a_live_task_through_wait_task_still_refuses_a_scripted_model(monkeypatch, tmp_path, capsys):
+    from freefall.cli import main
+
+    _fake_screen(monkeypatch, tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"type": "task", "text": "hi", "live": true}\n'))
+    assert main(["run", "--provider", "fake:demo", "--events", "--wait-task", "--no-tap"]) == 2
+    assert "refusing --live" in capsys.readouterr().out

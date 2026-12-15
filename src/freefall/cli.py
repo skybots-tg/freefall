@@ -680,8 +680,67 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
         raise
 
 
+def _preload_run(cfg: Config) -> None:
+    """Import and set up what a run needs, so the task starts without waiting
+    for Python's imports (about 0.4 s)."""
+    try:
+        import io
+
+        from PIL import Image
+
+        from . import brain, events, safety, tasks, telemetry  # noqa: F401
+        from .act import executor, interrupt, quartz, win32  # noqa: F401
+        from .capture import backends, capturer, displays, gate, ring  # noqa: F401
+        from .decide import get_decider  # noqa: F401
+        from .providers import get_provider
+
+        Image.new("RGB", (8, 8)).save(io.BytesIO(), "JPEG")  # loads the JPEG encoder
+        get_provider(cfg.provider, cfg)  # imports the vendor's adapter
+    except Exception:
+        pass  # the run itself reports what is missing
+
+
+def _wait_for_task(args, cfg: Config) -> bool:
+    """`run --wait-task`: get ready, then read the task from stdin as
+    {"type": "task", "text": "...", "live": false}. The app starts the brain
+    while the user is still typing. False: stdin closed or no task came."""
+    _preload_run(cfg)
+    import json
+
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            return False
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            print(f"--wait-task: expected a JSON task line, got {line[:80]!r}", file=sys.stderr)
+            return False
+        if not isinstance(msg, dict) or msg.get("type") != "task":
+            return False  # a stop before any task: nothing to do
+        text = msg.get("text")
+        if not isinstance(text, str) or not text.strip():
+            print("--wait-task: the task has no text", file=sys.stderr)
+            return False
+        args.text = text.strip()
+        args.live = bool(msg.get("live"))
+        args.dry_run = not args.live
+        args.yes_live = args.live  # the app asked the user before sending a live task
+        return True
+
+
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
+    if getattr(args, "wait_task", False):
+        if not args.events or args.text or args.voice or args.voice_file:
+            print("--wait-task needs --events and takes the task from stdin, not --text or --voice",
+                  file=sys.stderr)
+            return 2
+        if not _wait_for_task(args, cfg):
+            return 0
     if args.live:
         if split_spec(cfg.provider)[0] == "fake":
             print(f"refusing --live: {cfg.provider} is a scripted model that does not look at the screen, "
@@ -838,6 +897,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--quiet", action="store_true", help="hide mapped OS events")
     r.add_argument("--events", action="store_true",
                    help="for apps: JSON events on stdout, log on stderr, control messages on stdin")
+    r.add_argument("--wait-task", action="store_true",
+                   help='with --events: load now, then read the task from stdin as '
+                        '{"type": "task", "text": "...", "live": false}')
     r.set_defaults(func=cmd_run)
 
     d = sub.add_parser("doctor", help="check permissions, keys and providers")
